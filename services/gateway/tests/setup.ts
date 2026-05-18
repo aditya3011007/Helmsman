@@ -1,0 +1,20 @@
+// Test environment defaults — applied before any other import. Vitest runs this
+// via the `setupFiles` option in vitest.config.ts (added below if needed) OR
+// when this file is imported at the top of each test file. We use the
+// import-at-top pattern because it makes the dependency on env explicit.
+
+process.env.NODE_ENV ??= 'test';
+process.env.LOG_LEVEL ??= 'silent';
+
+// Match the host-side compose port mappings (RUNBOOK).
+process.env.DATABASE_URL ??=
+  'postgresql://helmsman:helmsman_dev_only_change_me@localhost:5433/helmsman';
+process.env.REDIS_URL ??= 'redis://localhost:6380/15'; // DB 15: dedicated test db
+
+process.env.JWT_SECRET ??= 'a-test-secret-only-used-in-the-vitest-process';
+process.env.JWT_ACCESS_TTL ??= '15m';
+process.env.JWT_REFRESH_TTL ??= '7d';
+
+process.env.RATE_LIMIT_PER_MIN ??= '100';
+
+process.env.GATEWAY_PORT ??= '4099';

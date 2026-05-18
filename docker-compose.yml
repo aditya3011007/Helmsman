@@ -128,6 +128,40 @@ services:
       retries: 5
       start_period: 10s
 
+  # ─────────────────────── Gateway (Express + Socket.io) ────────────
+  gateway:
+    build:
+      context: ./services/gateway
+      dockerfile: Dockerfile
+    image: helmsman/gateway:dev
+    container_name: helmsman-gateway
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      GATEWAY_PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-helmsman}:${POSTGRES_PASSWORD:-helmsman_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-helmsman}
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-dev-only-jwt-secret-please-override-in-env-32chars}
+      JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
+      JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-100}
+    ports:
+      # Host 4001 → container 4000 (avoids collision with a local service on 4000).
+      - "${GATEWAY_PORT:-4001}:4000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:4000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
   # ─────────────────────── Grafana (UI) ──────────────────────────────
   grafana:
     image: grafana/grafana:11.3.0

@@ -1,0 +1,232 @@
+openapi: 3.1.0
+info:
+  title: Helmsman Gateway API
+  version: 0.1.0
+  description: |
+    HTTP + WebSocket gateway for Helmsman. Sprint 2 covers authentication
+    and health/metrics endpoints. Workflow CRUD, run management, and live
+    execution WebSocket land in sprints 3 / 10.
+
+servers:
+  - url: http://localhost:4001
+    description: Local dev (docker-compose; host port → container 4000)
+
+tags:
+  - name: auth
+  - name: users
+  - name: ops
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  schemas:
+    User:
+      type: object
+      required: [id, email, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        email: { type: string, format: email }
+        created_at: { type: string, format: date-time }
+
+    TokenPair:
+      type: object
+      required: [accessToken, refreshToken, accessExpiresIn, refreshExpiresIn]
+      properties:
+        accessToken: { type: string }
+        refreshToken: { type: string }
+        accessExpiresIn: { type: string, example: '15m' }
+        refreshExpiresIn: { type: string, example: '7d' }
+
+    AuthSuccess:
+      allOf:
+        - type: object
+          required: [user]
+          properties:
+            user: { $ref: '#/components/schemas/User' }
+        - $ref: '#/components/schemas/TokenPair'
+
+    ValidationError:
+      type: object
+      required: [error, fields]
+      properties:
+        error: { type: string, enum: [validation_failed] }
+        fields:
+          type: object
+          additionalProperties: { type: string }
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { type: string }
+        message: { type: string }
+        retryAfter: { type: integer, description: 'Present on 429.' }
+        trace_id: { type: string, description: 'Present on 500.' }
+
+    HealthResponse:
+      type: object
+      required: [status, services]
+      properties:
+        status: { type: string, enum: [ok, degraded] }
+        services:
+          type: object
+          required: [postgres, redis]
+          properties:
+            postgres: { type: string, enum: [ok, down] }
+            redis: { type: string, enum: [ok, down] }
+
+paths:
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Register a new user
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+                password: { type: string, minLength: 10, maxLength: 200 }
+      responses:
+        '201':
+          description: Account created; token pair returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthSuccess' }
+        '409':
+          description: Email already registered.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '422':
+          description: Invalid input.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ValidationError' }
+        '429':
+          description: Rate-limited.
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Exchange credentials for a token pair
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AuthSuccess' }
+        '401':
+          description: Invalid credentials.
+        '422':
+          description: Invalid input.
+        '429':
+          description: Rate-limited.
+
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Rotate the refresh token; receive a new access + refresh pair
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '200':
+          description: New token pair.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TokenPair' }
+        '401':
+          description: Invalid, revoked, or rotated refresh token.
+        '422':
+          description: Invalid input.
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Revoke the supplied refresh token (idempotent)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [refreshToken]
+              properties:
+                refreshToken: { type: string }
+      responses:
+        '204':
+          description: Token revoked (or was already invalid).
+        '422':
+          description: Invalid input.
+
+  /users/me:
+    get:
+      tags: [users]
+      summary: Current authenticated user
+      security:
+        - bearerAuth: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [user]
+                properties:
+                  user: { $ref: '#/components/schemas/User' }
+        '401':
+          description: Missing or invalid bearer token.
+        '404':
+          description: User row no longer exists.
+
+  /health:
+    get:
+      tags: [ops]
+      summary: Liveness + dependency readiness
+      responses:
+        '200':
+          description: All dependencies reachable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+        '503':
+          description: One or more dependencies unreachable.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+
+  /metrics:
+    get:
+      tags: [ops]
+      summary: Prometheus exposition format
+      responses:
+        '200':
+          description: Plain-text metrics.
+          content:
+            text/plain:
+              schema: { type: string }

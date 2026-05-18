@@ -1,0 +1,14 @@
+node_modules
+dist
+coverage
+.vitest
+tests
+*.test.ts
+.eslintcache
+.gitignore
+.git
+Dockerfile
+README.md
+openapi.yaml
+.env
+.env.*

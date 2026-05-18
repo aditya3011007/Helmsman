@@ -87,3 +87,7 @@ tmp/
 
 # ───────── Helmsman-specific scratch ─────────
 .helm/scratch/
+
+# ───────── Claude Code per-user state ─────────
+.claude/
+

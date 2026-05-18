@@ -35,8 +35,10 @@ if [ -n "$matches" ]; then
   found=1
 fi
 
-# 2. Zero-byte files under services/ and packages/ (excluding .gitkeep).
-empties=$(find services packages -type f ! -name '.gitkeep' -size 0 2>/dev/null || true)
+# 2. Zero-byte files under services/ and packages/ (excluding .gitkeep + tooling dirs).
+empties=$(find services packages \
+  \( -type d \( -name node_modules -o -name dist -o -name coverage -o -name .next \) -prune \) -o \
+  \( -type f ! -name '.gitkeep' -size 0 -print \) 2>/dev/null || true)
 if [ -n "$empties" ]; then
   echo "✗ Empty source files:"
   echo "$empties"
