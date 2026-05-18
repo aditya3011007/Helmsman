@@ -1,0 +1,144 @@
+# Helmsman CI — per-service jobs, path-filtered so each runs only when its files change.
+# Each job currently invokes `make lint typecheck test-unit` for its service, which is a
+# friendly no-op until that service is scaffolded in its sprint. As services land, their
+# Makefiles fill in the real commands and CI starts enforcing them automatically.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  # ───────── Repo-wide checks (always run) ─────────
+  meta:
+    name: meta (gap-check + memory files)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify .helm memory files exist and are non-empty
+        run: |
+          set -euo pipefail
+          required=(PROGRESS SPRINT_LOG HANDOFF DECISIONS BUGS QUESTIONS RETROSPECTIVE GAP_REPORT CHANGELOG RUNBOOK)
+          for f in "${required[@]}"; do
+            path=".helm/${f}.md"
+            if [ ! -s "$path" ]; then
+              echo "::error file=$path::missing or empty memory file"
+              exit 1
+            fi
+          done
+          echo "✓ all .helm memory files present and non-empty"
+      - name: Gap-check (no placeholders / empty source files)
+        run: bash scripts/gap-check.sh
+
+  # ───────── Per-service jobs (path-filtered) ─────────
+  # Each job uses `dorny/paths-filter` to skip cleanly when its service isn't touched.
+
+  changes:
+    name: detect changed services
+    runs-on: ubuntu-latest
+    outputs:
+      gateway:    ${{ steps.filter.outputs.gateway }}
+      engine:     ${{ steps.filter.outputs.engine }}
+      worker:     ${{ steps.filter.outputs.worker }}
+      ai-service: ${{ steps.filter.outputs.ai-service }}
+      frontend:   ${{ steps.filter.outputs.frontend }}
+      shared:     ${{ steps.filter.outputs.shared }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dorny/paths-filter@v3
+        id: filter
+        with:
+          filters: |
+            gateway:
+              - 'services/gateway/**'
+            engine:
+              - 'services/engine/**'
+            worker:
+              - 'services/worker/**'
+            ai-service:
+              - 'services/ai-service/**'
+            frontend:
+              - 'services/frontend/**'
+            shared:
+              - 'packages/shared-types/**'
+
+  gateway:
+    name: gateway (node)
+    needs: changes
+    if: needs.changes.outputs.gateway == 'true' || needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20', cache: 'npm', cache-dependency-path: 'services/gateway/package-lock.json' }
+      - name: install + quality gates
+        working-directory: services/gateway
+        run: |
+          if [ -f package.json ]; then npm ci; fi
+          make lint typecheck test-unit
+
+  engine:
+    name: engine (go)
+    needs: changes
+    if: needs.changes.outputs.engine == 'true' || needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22', cache-dependency-path: 'services/engine/go.sum' }
+      - name: quality gates
+        working-directory: services/engine
+        run: make lint typecheck test-unit
+
+  worker:
+    name: worker (go)
+    needs: changes
+    if: needs.changes.outputs.worker == 'true' || needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.22', cache-dependency-path: 'services/worker/go.sum' }
+      - name: quality gates
+        working-directory: services/worker
+        run: make lint typecheck test-unit
+
+  ai-service:
+    name: ai-service (python)
+    needs: changes
+    if: needs.changes.outputs.ai-service == 'true' || needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11', cache: 'pip' }
+      - name: install + quality gates
+        working-directory: services/ai-service
+        run: |
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          make lint typecheck test-unit
+
+  frontend:
+    name: frontend (next.js)
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true' || needs.changes.outputs.shared == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '20', cache: 'npm', cache-dependency-path: 'services/frontend/package-lock.json' }
+      - name: install + quality gates
+        working-directory: services/frontend
+        run: |
+          if [ -f package.json ]; then npm ci; fi
+          make lint typecheck test-unit
