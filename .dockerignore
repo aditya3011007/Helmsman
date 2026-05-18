@@ -1,0 +1,57 @@
+# Helmsman repo-root .dockerignore.
+# Applied to every build whose context is the repo root (currently the gateway).
+
+# VCS
+.git
+.gitignore
+.gitattributes
+
+# Local-only state
+.helm
+.claude
+.idea
+.vscode
+*.swp
+.DS_Store
+
+# Per-language ignored
+**/node_modules
+**/dist
+**/coverage
+**/.next
+**/.vitest
+**/__pycache__
+**/.venv
+**/venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.tsbuildinfo
+**/.eslintcache
+
+# Docker-compose runtime artifacts
+docker-data
+postgres-data
+redis-data
+signoz-data
+
+# Docs / scratch / test outputs
+docs
+**/README.md
+**/openapi.yaml
+**/*.log
+tmp
+.cache
+
+# Env files (never bake credentials into images)
+.env
+.env.*
+!.env.example
+
+# Other services that this image doesn't need
+services/engine
+services/worker
+services/ai-service
+services/frontend
+infra
+scripts

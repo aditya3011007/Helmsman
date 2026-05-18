@@ -14,6 +14,7 @@ servers:
 tags:
   - name: auth
   - name: users
+  - name: workflows
   - name: ops
 
 components:
@@ -66,6 +67,104 @@ components:
         message: { type: string }
         retryAfter: { type: integer, description: 'Present on 429.' }
         trace_id: { type: string, description: 'Present on 500.' }
+
+    DagPosition:
+      type: object
+      required: [x, y]
+      properties:
+        x: { type: number }
+        y: { type: number }
+
+    DagNode:
+      type: object
+      required: [id, type, position]
+      properties:
+        id:
+          type: string
+          pattern: '^[A-Za-z_][A-Za-z0-9_-]*$'
+          minLength: 1
+          maxLength: 64
+        type:
+          type: string
+          example: 'action.http'
+          description: |
+            Must be one of the registered node types: trigger.manual,
+            trigger.webhook, action.http, action.transform, action.delay,
+            logic.branch, ai.summarize, ai.classify, ai.extract, ai.generate.
+            See @helmsman/shared-types registry.
+        position: { $ref: '#/components/schemas/DagPosition' }
+        config:
+          type: object
+          additionalProperties: true
+          description: 'Per-type config — validated against the registry schema for the chosen type.'
+
+    DagEdge:
+      type: object
+      required: [source, target]
+      properties:
+        source: { type: string }
+        target: { type: string }
+
+    Dag:
+      type: object
+      required: [nodes, edges]
+      properties:
+        nodes:
+          type: array
+          items: { $ref: '#/components/schemas/DagNode' }
+        edges:
+          type: array
+          items: { $ref: '#/components/schemas/DagEdge' }
+
+    Workflow:
+      type: object
+      required: [id, name, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string, minLength: 1, maxLength: 200 }
+        current_version: { type: integer, minimum: 0 }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    WorkflowVersion:
+      type: object
+      required: [version, created_at]
+      properties:
+        version: { type: integer, minimum: 1 }
+        dag_json: { $ref: '#/components/schemas/Dag' }
+        created_at: { type: string, format: date-time }
+
+    DagValidationError:
+      type: object
+      required: [error, errors]
+      properties:
+        error: { type: string, enum: [invalid_dag] }
+        errors:
+          type: array
+          items:
+            type: object
+            required: [code, message]
+            properties:
+              code:
+                type: string
+                enum:
+                  - SHAPE
+                  - DUPLICATE_NODE_ID
+                  - UNKNOWN_NODE_TYPE
+                  - BAD_NODE_CONFIG
+                  - DANGLING_EDGE
+                  - SELF_LOOP
+                  - CYCLE
+                  - BAD_TEMPLATE
+                  - TEMPLATE_UNKNOWN_NODE
+                  - TEMPLATE_NOT_ANCESTOR
+              message: { type: string }
+              path:
+                type: array
+                items: { oneOf: [{ type: string }, { type: integer }] }
+              nodes:
+                type: array
+                items: { type: string }
 
     HealthResponse:
       type: object
@@ -182,6 +281,190 @@ paths:
           description: Token revoked (or was already invalid).
         '422':
           description: Invalid input.
+
+  /workflows:
+    post:
+      tags: [workflows]
+      summary: Create a workflow with its initial DAG (version 1)
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, dag]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                dag: { $ref: '#/components/schemas/Dag' }
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workflow, version]
+                properties:
+                  workflow: { $ref: '#/components/schemas/Workflow' }
+                  version: { $ref: '#/components/schemas/WorkflowVersion' }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '422':
+          description: 'Invalid body or invalid DAG.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/ValidationError' }
+                  - { $ref: '#/components/schemas/DagValidationError' }
+        '429': { description: 'Rate-limited.' }
+
+    get:
+      tags: [workflows]
+      summary: List the authed user's workflows (metadata only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workflows]
+                properties:
+                  workflows:
+                    type: array
+                    items: { $ref: '#/components/schemas/Workflow' }
+        '401': { description: 'Missing or invalid bearer token.' }
+
+  /workflows/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [workflows]
+      summary: Workflow + latest version (DAG payload embedded)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [workflow, version]
+                properties:
+                  workflow: { $ref: '#/components/schemas/Workflow' }
+                  version:
+                    oneOf:
+                      - { $ref: '#/components/schemas/WorkflowVersion' }
+                      - { type: 'null' }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '404': { description: 'Not found or not owned by the authed user.' }
+
+    put:
+      tags: [workflows]
+      summary: Snapshot a new version (v+1) of this workflow
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dag]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                dag: { $ref: '#/components/schemas/Dag' }
+      responses:
+        '200':
+          description: New version created.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: { $ref: '#/components/schemas/WorkflowVersion' }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '404': { description: 'Not found or not owned by the authed user.' }
+        '422':
+          description: 'Invalid body or invalid DAG.'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - { $ref: '#/components/schemas/ValidationError' }
+                  - { $ref: '#/components/schemas/DagValidationError' }
+
+    delete:
+      tags: [workflows]
+      summary: Hard-delete a workflow (CASCADEs to versions)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '204': { description: 'Deleted.' }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '404': { description: 'Not found or not owned by the authed user.' }
+        '409': { description: 'Workflow has runs referencing its versions (Sprint 7+ surface).' }
+
+  /workflows/{id}/versions:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [workflows]
+      summary: List versions of this workflow (metadata only)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versions]
+                properties:
+                  versions:
+                    type: array
+                    items:
+                      type: object
+                      required: [version, created_at]
+                      properties:
+                        version: { type: integer, minimum: 1 }
+                        created_at: { type: string, format: date-time }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '404': { description: 'Not found or not owned by the authed user.' }
+
+  /workflows/{id}/versions/{n}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: { type: string, format: uuid }
+      - in: path
+        name: n
+        required: true
+        schema: { type: integer, minimum: 1 }
+    get:
+      tags: [workflows]
+      summary: Specific version of this workflow (DAG payload embedded)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: { $ref: '#/components/schemas/WorkflowVersion' }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '404': { description: 'Not found, not owned by the authed user, or version does not exist.' }
 
   /users/me:
     get:

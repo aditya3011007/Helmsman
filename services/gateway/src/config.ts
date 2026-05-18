@@ -23,20 +23,33 @@ export type Config = z.infer<typeof envSchema>;
 
 let cached: Config | undefined;
 
+/**
+ * Load + validate the environment. Memoized. Tests should NOT call this and
+ * then mutate process.env — pass a custom config to `buildApp(config)` instead.
+ */
 export function loadConfig(): Config {
   if (cached) return cached;
-  const parsed = envSchema.safeParse(process.env);
+  cached = parseConfig(process.env);
+  return cached;
+}
+
+/** Parse a raw env-shaped object into a typed config. No memoization. */
+export function parseConfig(raw: NodeJS.ProcessEnv | Record<string, string | undefined>): Config {
+  const parsed = envSchema.safeParse(raw);
   if (!parsed.success) {
     const issues = parsed.error.issues
       .map((i) => `  ${i.path.join('.')}: ${i.message}`)
       .join('\n');
     throw new Error(`Invalid environment configuration:\n${issues}`);
   }
-  cached = parsed.data;
-  return cached;
+  return parsed.data;
 }
 
-/** Test-only — clears the memoized config so a new env can take effect. */
-export function _resetConfigForTests(): void {
-  cached = undefined;
+/**
+ * Seed the memoized config. Subsequent `loadConfig()` calls return this value.
+ * Used by tests to override env-derived config without mutating `process.env`.
+ */
+export function setConfig(cfg: Config): Config {
+  cached = cfg;
+  return cfg;
 }

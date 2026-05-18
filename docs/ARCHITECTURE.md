@@ -117,7 +117,7 @@ credentials(id, user_id, name, type, encrypted_value)
 
 ## 6. DAG JSON schema (the cross-language contract)
 
-The DAG is the canonical contract between the frontend (React Flow), the gateway (validator), and the engine (Go executor). It lives in `packages/shared-types/` and is kept in sync across TypeScript, Go structs, and Python models by a schema test (Sprint 3).
+The DAG is the canonical contract between the frontend (React Flow), the gateway (validator), and the engine (Go executor). It lives in **`packages/shared-types/`** with **zod as the source of truth** (ADR-007): zod schemas in `src/dag.ts` + the node-type registry in `src/registry.ts` produce a JSON Schema artifact at `dist/dag-schema.json` via `zod-to-json-schema`. The gateway and Sprint 9 frontend consume the zod module directly; the Sprint 4 Go engine and Sprint 8 Python ai-service consume the JSON Schema file.
 
 ```json
 {

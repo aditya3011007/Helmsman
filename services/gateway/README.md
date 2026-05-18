@@ -2,9 +2,10 @@
 
 The Helmsman API gateway. Express 4 + Socket.io running on Node 20. Handles authentication, will proxy workflow CRUD to the engine in Sprint 3+, and fans out live-execution events over WebSocket in Sprint 10.
 
-## What's in here as of Sprint 2
+## What's in here as of Sprint 3
 
-- Auth: register / login / refresh (rotation) / logout / `GET /users/me`
+- **Auth** (Sprint 2): register / login / refresh (rotation) / logout / `GET /users/me`
+- **Workflows** (Sprint 3): full CRUD with DAG schema validation (cycles, dangling edges, unknown node types, malformed/non-ancestor templates) and PUT-versioning (each save snapshots a new `workflow_versions` row)
 - JWT access (15m) + refresh (7d) — refresh tokens tracked in Redis with rotation and revocation
 - Per-IP rate limiter (default 100 req/min, Redis-backed, sliding window)
 - `GET /health` reporting Postgres + Redis liveness
@@ -41,6 +42,13 @@ Default ports:
 | `POST` | `/auth/refresh` | — | Rotate the refresh token; returns new pair |
 | `POST` | `/auth/logout` | — | Revoke a refresh token (idempotent) |
 | `GET` | `/users/me` | Bearer | Current user profile |
+| `POST` | `/workflows` | Bearer | Create workflow + v1 from `{name, dag}` |
+| `GET` | `/workflows` | Bearer | List the authed user's workflows (metadata only) |
+| `GET` | `/workflows/:id` | Bearer | Workflow + latest version DAG |
+| `PUT` | `/workflows/:id` | Bearer | Snapshot a new version (v+1); optional name update |
+| `DELETE` | `/workflows/:id` | Bearer | Hard delete (CASCADEs versions; 409 if runs exist) |
+| `GET` | `/workflows/:id/versions` | Bearer | Version metadata list (no DAG payload) |
+| `GET` | `/workflows/:id/versions/:n` | Bearer | Specific version with DAG payload |
 | `GET` | `/health` | — | `{status, services:{postgres, redis}}` |
 | `GET` | `/metrics` | — | Prometheus exposition format |
 

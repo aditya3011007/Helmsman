@@ -131,8 +131,11 @@ services:
   # ─────────────────────── Gateway (Express + Socket.io) ────────────
   gateway:
     build:
-      context: ./services/gateway
-      dockerfile: Dockerfile
+      # Build context is the repo root (not services/gateway/) so the
+      # Dockerfile can COPY both services/gateway and packages/shared-types
+      # — required by the npm-workspaces layout (ADR-008).
+      context: ./
+      dockerfile: services/gateway/Dockerfile
     image: helmsman/gateway:dev
     container_name: helmsman-gateway
     restart: unless-stopped
