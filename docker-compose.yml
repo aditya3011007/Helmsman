@@ -1,0 +1,159 @@
+# Helmsman — local development stack.
+#
+# Sprint 1 brings up the infrastructure substrate: Postgres (+pgvector),
+# Redis, and a Prometheus/Loki/Grafana observability triad. Service
+# containers (gateway / engine / worker / ai-service / frontend) land in
+# later sprints; their stanzas will be appended here as each ships.
+#
+# Defaults are baked in via ${VAR:-default} syntax (ADR-004) so a fresh
+# `make up` works without copying .env.example.
+
+name: helmsman
+
+networks:
+  helmsman:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  prometheus-data:
+  loki-data:
+  grafana-data:
+
+services:
+  # ─────────────────────── Postgres (pgvector) ───────────────────────
+  postgres:
+    image: pgvector/pgvector:pg16
+    container_name: helmsman-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-helmsman}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-helmsman_dev_only_change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-helmsman}
+      # Faster checksums for local dev; safe on the dev volume.
+      PGDATA: /var/lib/postgresql/data/pgdata
+    ports:
+      # Host 5433 → container 5432 (avoids collision with a local Postgres on the host).
+      - "${POSTGRES_PORT:-5433}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-helmsman} -d ${POSTGRES_DB:-helmsman}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  # ─────────────────────── Redis (queue + cache + pub/sub) ───────────
+  redis:
+    image: redis:7-alpine
+    container_name: helmsman-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    ports:
+      # Host 6380 → container 6379 (avoids collision with a local Redis on the host).
+      - "${REDIS_PORT:-6380}:6379"
+    volumes:
+      - redis-data:/data
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+
+  # ─────────────────────── Prometheus (metrics) ──────────────────────
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: helmsman-prometheus
+    restart: unless-stopped
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=7d"
+      - "--web.enable-lifecycle"
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./infra/observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  # ─────────────────────── Loki (logs) ───────────────────────────────
+  loki:
+    image: grafana/loki:3.2.1
+    container_name: helmsman-loki
+    restart: unless-stopped
+    command: ["-config.file=/etc/loki/loki-config.yml"]
+    ports:
+      - "${LOKI_PORT:-3100}:3100"
+    volumes:
+      - ./infra/observability/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki-data:/loki
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3100/ready | grep -q ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  # ─────────────────────── Promtail (log shipper) ────────────────────
+  promtail:
+    image: grafana/promtail:3.2.1
+    container_name: helmsman-promtail
+    restart: unless-stopped
+    command: ["-config.file=/etc/promtail/promtail-config.yml"]
+    volumes:
+      - ./infra/observability/promtail/promtail-config.yml:/etc/promtail/promtail-config.yml:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      loki:
+        condition: service_healthy
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9080/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ─────────────────────── Grafana (UI) ──────────────────────────────
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: helmsman-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./infra/observability/grafana/provisioning:/etc/grafana/provisioning:ro
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_healthy
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:3000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s

@@ -1,0 +1,28 @@
+# Helmsman — Prometheus scrape configuration.
+# Sprint 1: scrapes only Prometheus itself (no app services exist yet).
+# Sprint 2+ each new service uncomments / adds its job here as it lands.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  external_labels:
+    cluster: helmsman-dev
+
+scrape_configs:
+  - job_name: prometheus
+    static_configs:
+      - targets: ['localhost:9090']
+
+  # ───── Future scrape targets (uncomment as services land) ─────
+  #
+  # - job_name: gateway          # Sprint 2 — Express + Socket.io exposes /metrics
+  #   static_configs: [{ targets: ['gateway:4000'] }]
+  #
+  # - job_name: engine           # Sprint 4
+  #   static_configs: [{ targets: ['engine:4100'] }]
+  #
+  # - job_name: worker           # Sprint 5 (multiple replicas via DNS SRV)
+  #   dns_sd_configs: [{ names: ['worker'], type: 'A', port: 4101 }]
+  #
+  # - job_name: ai-service       # Sprint 8
+  #   static_configs: [{ targets: ['ai-service:4200'] }]
