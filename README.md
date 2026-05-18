@@ -133,7 +133,13 @@ helmsman/
 
 ## How this project is built — the `.helm/` memory system
 
-Helmsman is built across many Claude Code sessions. A single Claude session is stateless and has finite context, so all project state lives in version-controlled markdown under [`.helm/`](.helm/):
+Helmsman is built across many Claude Code sessions following the contract in [`HELMSMAN_MASTER_PROMPT.md`](HELMSMAN_MASTER_PROMPT.md). To resume work in a fresh session, paste that file followed by [`SESSION_START.md`](SESSION_START.md):
+
+```bash
+cat HELMSMAN_MASTER_PROMPT.md SESSION_START.md   # copy → paste into Claude Code
+```
+
+A single Claude session is stateless and has finite context, so all project state lives in version-controlled markdown under [`.helm/`](.helm/):
 
 | File | Purpose |
 |---|---|
