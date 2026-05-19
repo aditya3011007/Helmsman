@@ -58,6 +58,88 @@ func DetectCycle(d *Dag) *CycleError {
 	return nil
 }
 
+// TopoLevels returns a Kahn-style topological sort grouped by "level": every
+// node in level i has all its parents in levels < i. The grouping is what
+// Sprint 6's parallel-branch dispatcher consumes — each level is a unit of
+// independent work that can be fanned out to the worker pool.
+//
+// Returns *CycleError if the DAG contains a cycle (TopoLevels can't make
+// progress past the cyclic component). Otherwise, every node in d.Nodes
+// appears in exactly one level. Node ordering within a level is preserved
+// from d.Nodes — useful for deterministic test output and for keeping
+// run-log output stable across runs.
+//
+// O(V + E).
+func TopoLevels(d *Dag) ([][]string, error) {
+	indeg := make(map[string]int, len(d.Nodes))
+	adj := make(map[string][]string, len(d.Nodes))
+	for _, n := range d.Nodes {
+		indeg[n.ID] = 0
+		adj[n.ID] = nil
+	}
+	for _, e := range d.Edges {
+		if _, ok := indeg[e.Source]; !ok {
+			continue // dangling — parser flags separately
+		}
+		if _, ok := indeg[e.Target]; !ok {
+			continue
+		}
+		adj[e.Source] = append(adj[e.Source], e.Target)
+		indeg[e.Target]++
+	}
+
+	// Preserve d.Nodes order for deterministic levels.
+	order := make([]string, len(d.Nodes))
+	for i, n := range d.Nodes {
+		order[i] = n.ID
+	}
+
+	var levels [][]string
+	frontier := make([]string, 0, len(order))
+	for _, id := range order {
+		if indeg[id] == 0 {
+			frontier = append(frontier, id)
+		}
+	}
+
+	visited := 0
+	for len(frontier) > 0 {
+		level := append([]string(nil), frontier...)
+		levels = append(levels, level)
+
+		// Build the next frontier in d.Nodes order so emit is deterministic.
+		var nextSet = make(map[string]struct{})
+		for _, id := range frontier {
+			visited++
+			for _, child := range adj[id] {
+				indeg[child]--
+				if indeg[child] == 0 {
+					nextSet[child] = struct{}{}
+				}
+			}
+		}
+		next := make([]string, 0, len(nextSet))
+		for _, id := range order {
+			if _, ok := nextSet[id]; ok {
+				next = append(next, id)
+			}
+		}
+		frontier = next
+	}
+
+	if visited != len(d.Nodes) {
+		// At least one node was never reached because its in-degree never hit
+		// zero — i.e., it lives downstream of a cycle. Defer to DetectCycle
+		// for the actual cycle path so the error message names offenders.
+		if ce := DetectCycle(d); ce != nil {
+			return nil, ce
+		}
+		// Defensive: shouldn't happen on a well-formed DAG with no cycle.
+		return nil, &CycleError{Cycle: nil}
+	}
+	return levels, nil
+}
+
 // dfs is an iterative DFS that returns the cycle path (slice of node IDs
 // from the first occurrence of the back-edge target to the current top)
 // on a grey hit; nil otherwise.
