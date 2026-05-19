@@ -41,6 +41,12 @@ WORKDIR /app
 
 COPY --from=build /out/engine /usr/local/bin/engine
 
+# Shared-types DAG JSON Schema artifact. The engine looks for it at this
+# path (one of SchemaSearchPaths in internal/dag/schema.go). The build
+# context MUST include packages/shared-types/dist — Dockerfile.dockerignore
+# explicitly un-excludes it.
+COPY packages/shared-types/dist/dag-schema.json /opt/shared-types/dist/dag-schema.json
+
 USER helmsman
 ENV ENGINE_LOG_FORMAT=json
 

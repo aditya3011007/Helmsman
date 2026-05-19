@@ -97,9 +97,16 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version: '1.22'
-          # Engine's go.sum lands when the first external dep is added (S04-02).
-          # Until then, `cache: false` keeps setup-go from failing on a missing file.
-          cache: false
+          cache-dependency-path: services/engine/go.sum
+      # The engine's cross-language schema contract test (S04-02) loads
+      # packages/shared-types/dist/dag-schema.json. Build the artifact
+      # before running engine tests so a fresh CI runner has it on disk.
+      - uses: actions/setup-node@v4
+        with: { node-version: '20', cache: 'npm' }
+      - name: build shared-types artifact
+        run: |
+          npm ci --ignore-scripts
+          npm run build:shared-types
       - name: install golangci-lint
         uses: golangci/golangci-lint-action@v6
         with: { version: v1.62.0, working-directory: services/engine, args: --timeout=3m }

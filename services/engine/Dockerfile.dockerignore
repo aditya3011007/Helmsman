@@ -30,16 +30,31 @@
 services/engine/bin
 services/engine/coverage.out
 
+# Un-exclude the one artifact the engine runtime image needs to bake in.
+# Must come AFTER `**/dist` above to override it.
+!packages/shared-types/dist
+!packages/shared-types/dist/dag-schema.json
+
 # Other services don't belong in the engine image
 services/gateway
 services/worker
 services/ai-service
 services/frontend
 
-# Sprint 4 doesn't yet read packages/shared-types from inside the engine
-# container — S04-02 will add `packages/shared-types/dist/dag-schema.json`
-# as a build-time COPY and revise this ignore accordingly.
-packages
+# The engine runtime image bakes in packages/shared-types/dist/dag-schema.json
+# at /opt/shared-types/dist/dag-schema.json (see Dockerfile). Everything else
+# under packages/ stays excluded.
+packages/shared-types/src
+packages/shared-types/tests
+packages/shared-types/scripts
+packages/shared-types/node_modules
+packages/shared-types/package.json
+packages/shared-types/package-lock.json
+packages/shared-types/tsconfig.json
+packages/shared-types/.eslintrc.cjs
+packages/shared-types/.prettierrc
+packages/shared-types/vitest.config.ts
+packages/shared-types/README.md
 infra
 scripts
 docs
