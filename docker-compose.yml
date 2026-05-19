@@ -194,3 +194,35 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+  # ─────────────────────── Engine (Go DAG executor) ──────────────────
+  # Sprint 4 ships the engine as an on-demand CLI, not a long-running
+  # daemon. The `tools` profile keeps it out of `docker compose up`;
+  # invoke it explicitly:
+  #
+  #   docker compose --profile tools build engine
+  #   docker compose run --rm engine version
+  #   docker compose run --rm engine run <workflowID>   # (lands in S04-09)
+  #
+  # Sprint 5 will lift the inner execution loop into a Redis Streams
+  # worker that DOES run persistently; this stanza will lose `profiles:`
+  # at that point and gain a `command:` + healthcheck.
+  engine:
+    profiles: [tools]
+    build:
+      # Repo root as the build context so the engine binary can later
+      # bake in (or read alongside) packages/shared-types/dist artifacts.
+      context: ./
+      dockerfile: services/engine/Dockerfile
+    image: helmsman/engine:dev
+    container_name: helmsman-engine
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-helmsman}:${POSTGRES_PASSWORD:-helmsman_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-helmsman}
+      ENGINE_LOG_FORMAT: ${ENGINE_LOG_FORMAT:-json}
+      ENGINE_ALLOW_PRIVATE_HTTP: ${ENGINE_ALLOW_PRIVATE_HTTP:-false}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [helmsman]

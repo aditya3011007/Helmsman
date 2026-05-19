@@ -1,0 +1,40 @@
+# golangci-lint config for the Helmsman engine.
+# Conservative, opinionated baseline — leans on staticcheck + govet for the
+# heavy lifting and adds a few low-noise checkers on top.
+
+run:
+  timeout: 3m
+  tests: true
+
+linters:
+  disable-all: true
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - gofmt
+    - goimports
+    - misspell
+    - gocritic
+    - revive
+    - bodyclose
+
+linters-settings:
+  goimports:
+    local-prefixes: github.com/helmsman/engine
+  revive:
+    rules:
+      - name: exported
+        arguments:
+          - disableStutteringCheck
+      - name: var-naming
+
+issues:
+  exclude-rules:
+    # Test files often touch unexported fields and use long table-driven names.
+    - path: _test\.go
+      linters:
+        - revive
+        - gocritic

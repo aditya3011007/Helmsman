@@ -95,10 +95,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version: '1.22', cache-dependency-path: 'services/engine/go.sum' }
-      - name: quality gates
+        with:
+          go-version: '1.22'
+          # Engine's go.sum lands when the first external dep is added (S04-02).
+          # Until then, `cache: false` keeps setup-go from failing on a missing file.
+          cache: false
+      - name: install golangci-lint
+        uses: golangci/golangci-lint-action@v6
+        with: { version: v1.62.0, working-directory: services/engine, args: --timeout=3m }
+      - name: typecheck + test
         working-directory: services/engine
-        run: make lint typecheck test-unit
+        run: make typecheck test-unit
 
   worker:
     name: worker (go)

@@ -1,0 +1,51 @@
+# BuildKit picks up this file in preference to the repo-root .dockerignore
+# when building services/engine/Dockerfile.
+# Paths are relative to the build context (repo root).
+
+# VCS / local
+.git
+.gitignore
+.gitattributes
+.helm
+.claude
+.idea
+.vscode
+*.swp
+.DS_Store
+
+# Language / build artifacts
+**/node_modules
+**/dist
+**/coverage
+**/.next
+**/.vitest
+**/__pycache__
+**/.venv
+**/venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.tsbuildinfo
+**/.eslintcache
+services/engine/bin
+services/engine/coverage.out
+
+# Other services don't belong in the engine image
+services/gateway
+services/worker
+services/ai-service
+services/frontend
+
+# Sprint 4 doesn't yet read packages/shared-types from inside the engine
+# container — S04-02 will add `packages/shared-types/dist/dag-schema.json`
+# as a build-time COPY and revise this ignore accordingly.
+packages
+infra
+scripts
+docs
+tests
+
+# Env files — never bake credentials.
+.env
+.env.*
+!.env.example
