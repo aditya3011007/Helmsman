@@ -96,7 +96,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version: '1.22'
+          go-version: '1.25'
           cache-dependency-path: services/engine/go.sum
       # The engine's cross-language schema contract test (S04-02) loads
       # packages/shared-types/dist/dag-schema.json. Build the artifact
@@ -122,7 +122,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
-        with: { go-version: '1.22', cache-dependency-path: 'services/worker/go.sum' }
+        with: { go-version: '1.25', cache-dependency-path: 'services/worker/go.sum' }
       - name: quality gates
         working-directory: services/worker
         run: make lint typecheck test-unit

@@ -1,80 +1,154 @@
 # Helmsman engine
 
-The engine is the Go binary that takes a saved workflow (a DAG of nodes) and
-executes it end-to-end, writing one `runs` row and one `node_runs` row per
-node-attempt to Postgres.
+The engine is the Go binary that takes a saved workflow (a DAG of nodes)
+and executes it end-to-end, writing one `runs` row and one `node_runs`
+row per node-attempt to Postgres. Sprint 4 ships the engine as an
+on-demand CLI; Sprint 5 will lift the inner execution loop into a Redis
+Streams job queue + worker pool without changing the
+`Executor` / `Runner` / `Store` contracts.
 
-## Status
+## Status — Sprint 4 ✅
 
-Sprint 4 in progress — see [`.helm/SPRINT_LOG.md`](../../.helm/SPRINT_LOG.md#sprint-4--go-engine-dag-execution-core--).
-Only the `version` subcommand is wired in the current build; the `run`
-subcommand lands in story **S04-09** once the DAG parser (S04-02), executor
-interface (S04-05), and built-in executors (S04-06) are in place.
+`engine run <workflowID>` executes the requested workflow against the
+Sprint-1 Postgres, dispatching each node through the executor
+registry, persisting per-node input / output / timing / status, and
+exiting with a status code that reflects success / node-failure /
+operational-failure. Smoke test:
+
+```bash
+$ DATABASE_URL='postgresql://helmsman:helmsman_dev_only_change_me@localhost:5433/helmsman' \
+  ENGINE_LOG_FORMAT=text \
+  ./bin/engine run 00000000-0000-0000-0000-0000000000a0
+  ✓ n1 trigger.manual ok 2ms
+  ✓ n2 action.http    ok 649ms
+Run <uuid> finished: success in 651ms
+```
 
 ## Layout
 
 ```
 services/engine/
-├── cmd/engine/        # CLI entry point. Subcommands dispatched from main.go.
+├── cmd/engine/        # CLI: subcommands dispatched from main.go.
+│   ├── main.go        # version / help / run
+│   └── run.go         # `engine run <workflowID>` wiring
 ├── internal/
-│   └── version/       # Build-time identity (Version, Commit, BuildDate via -ldflags).
-├── Dockerfile         # Multi-stage build → alpine runtime, non-root user.
-├── Makefile           # build / lint / typecheck / test-unit / test-coverage / tidy / clean.
-├── go.mod             # module github.com/helmsman/engine — Go 1.22.
-└── README.md          # this file.
+│   ├── dag/           # DAG types, JSON Schema loader, validator, topo
+│   │   ├── dag.go     #   Dag / Node / Edge / Position
+│   │   ├── registry.go#   KnownNodeTypes (sync test guards drift with TS)
+│   │   ├── schema.go  #   loads packages/shared-types/dist/dag-schema.json
+│   │   ├── parser.go  #   ParseAndValidate w/ stable error codes
+│   │   └── topo.go    #   DetectCycle + TopoLevels (Kahn)
+│   ├── exec/          # Executor contract + built-ins + templating
+│   │   ├── executor.go     # NodeView / Inputs / Output / Executor
+│   │   ├── registry.go     # *Registry plugin seam
+│   │   ├── errors.go       # PermanentError sentinel
+│   │   ├── template.go     # {{nodeId.field}} resolver
+│   │   ├── triggermanual.go
+│   │   ├── actionhttp.go   # 4xx perm / 5xx transient / RFC-1918 guard
+│   │   ├── actiontransform.go
+│   │   └── builtins.go     # RegisterBuiltins(*Registry, triggerPayload)
+│   ├── runner/        # Orchestrates dag + exec + store
+│   │   └── runner.go  # Sequential walker over topo levels
+│   ├── store/         # Postgres access (database/sql + pgx/v5/stdlib)
+│   │   ├── postgres.go
+│   │   ├── types.go
+│   │   └── runs.go    # LoadWorkflowVersion / CreateRun / UpdateNodeRun / FinishRun / LoadRun / LoadNodeRuns
+│   └── version/       # ldflags-injected Version / Commit / BuildDate
+├── tests/             # Cross-package integration tests
+│   ├── dag_schema_contract_test.go   # cross-language JSON Schema contract
+│   └── end_to_end_test.go            # full engine path against live Postgres
+├── Dockerfile / Dockerfile.dockerignore
+├── Makefile
+└── go.mod / go.sum
 ```
 
-Subsequent Sprint 4 stories add:
+## Run sequence (`engine run <workflowID>`)
 
-| Story  | Adds                                                              |
-| ------ | ----------------------------------------------------------------- |
-| S04-02 | `internal/dag/` — DAG parser + JSON Schema validation             |
-| S04-03 | `internal/dag/topo.go` — topological sort + level grouping        |
-| S04-04 | `internal/store/` — Postgres access (runs + node_runs lifecycle)  |
-| S04-05 | `internal/exec/` — Executor interface + registry (plugin seam)    |
-| S04-06 | `internal/exec/{triggermanual,actionhttp,actiontransform}.go`     |
-| S04-07 | `internal/exec/template.go` — `{{nodeId.field}}` resolver         |
-| S04-08 | `internal/exec/runner.go` — sequential execution loop             |
-| S04-09 | `engine run <workflowID>` CLI subcommand                          |
+1. **Open Postgres** (`store.OpenFromEnv` → `DATABASE_URL`).
+2. **Load workflow version** (`store.LoadWorkflowVersion`; pass `--version N`, or 0 for latest).
+3. **Parse + validate the DAG** (`dag.ParseAndValidate`; cross-language schema check via the shared-types artifact at `packages/shared-types/dist/dag-schema.json` or `/opt/shared-types/dist/dag-schema.json` inside the container).
+4. **Create the run skeleton** in a single transaction (`store.CreateRun`): one `runs` row + N `node_runs` rows (status=pending, attempt=1).
+5. **Construct the per-run registry** with the trigger payload bound to `trigger.manual` (`exec.RegisterBuiltins`).
+6. **Drive the runner** (`runner.Runner.Run`): walks `dag.TopoLevels`; for each node — builds inputs from direct parents' outputs, resolves config templates, persists running, dispatches via the registry, persists terminal status + output. First failure marks remaining nodes skipped and finishes the run failed.
+7. **Print summary + exit**: one line per executed node + one final run line. Exit code 0 (success), 1 (node failure), or 2 (operational).
 
 ## Build & run (host)
 
 ```bash
-make build              # → bin/engine, ldflags-injected version banner
+make build            # → bin/engine, ldflags-injected version banner
 ./bin/engine version
-make test-unit          # go test ./...
-make typecheck          # go vet ./...
-make lint               # golangci-lint if present, else go vet
+make test-unit        # go test ./...
+make typecheck        # go vet ./...
+make lint             # golangci-lint if present, else go vet
+make test-coverage    # → coverage.out
 ```
 
 ## Build & run (Docker)
 
-The engine ships as a `profiles: [tools]` service in the root
-`docker-compose.yml` — it is **not** started by `docker compose up`. Use
-`docker compose run --rm` to invoke the CLI:
+The engine ships as a `profiles: [tools]` service — not started by `docker compose up`. Invoke via `docker compose run`:
 
 ```bash
 docker compose --profile tools build engine
 docker compose run --rm engine version
 docker compose run --rm engine help
+
+# Execute the seeded demo workflow inside the container:
+docker compose run --rm engine run 00000000-0000-0000-0000-0000000000a0
 ```
 
-When story S04-09 lands, `docker compose run --rm engine run <workflowID>`
-will execute a workflow end-to-end against the Sprint-1 Postgres.
+The image bakes the shared-types JSON Schema artifact in at
+`/opt/shared-types/dist/dag-schema.json` so the parser doesn't need
+the workspace at runtime.
 
 ## Environment variables
 
-| Variable                      | Purpose                                                     | Default  |
-| ----------------------------- | ----------------------------------------------------------- | -------- |
-| `DATABASE_URL`                | Postgres DSN. Used from S04-04 onward.                      | _unset_  |
-| `ENGINE_LOG_FORMAT`           | `json` for structured logs (slog), anything else → text.    | `json`   |
-| `ENGINE_ALLOW_PRIVATE_HTTP`   | `true` lets `action.http` call RFC-1918 / loopback (tests). | `false`  |
+| Variable                    | Purpose                                                       | Default  |
+| --------------------------- | ------------------------------------------------------------- | -------- |
+| `DATABASE_URL`              | Postgres DSN (libpq URL). Required by `engine run`.           | _unset_  |
+| `ENGINE_LOG_FORMAT`         | `json` → structured (slog), anything else → text.             | `json`   |
+| `ENGINE_ALLOW_PRIVATE_HTTP` | `true` lets `action.http` call RFC-1918 / loopback (tests).   | `false`  |
+| `HELMSMAN_DAG_SCHEMA_PATH`  | Explicit path to `dag-schema.json` (overrides search list).   | _unset_  |
+
+## Node types supported (Sprint 4)
+
+| Type               | Category | Notes                                                            |
+| ------------------ | -------- | ---------------------------------------------------------------- |
+| `trigger.manual`   | trigger  | Passes the CLI/API payload as `payload` to downstream nodes.     |
+| `action.http`      | action   | Real HTTP request. 4xx→permanent, 5xx/network→transient, RFC-1918 guard. |
+| `action.transform` | action   | Resolves a `mapping` object against upstream outputs (templating). |
+
+Sprint 8 adds `ai.summarize` / `ai.classify` / `ai.extract` /
+`ai.generate` (via the Python ai-service). Sprint 7 adds
+`trigger.webhook`. Sprint 6 adds `action.delay`. Sprint 11 adds
+`action.template` as the plugin-architecture proof.
+
+## Error classification (drives Sprint 6's retry policy)
+
+| Failure                                | Classification | Wrapped in `*exec.PermanentError`? |
+| -------------------------------------- | -------------- | ---------------------------------- |
+| HTTP 4xx response                      | Permanent      | Yes                                |
+| HTTP 5xx response                      | Transient      | No                                 |
+| Network / timeout / context cancelled  | Transient      | No                                 |
+| Missing required config field          | Permanent      | Yes                                |
+| Template references unknown node       | Permanent      | Yes                                |
+| Template path doesn't resolve          | Permanent      | Yes                                |
+| Unsupported scheme / private host      | Permanent      | Yes                                |
+| Unknown node type                      | Permanent      | Yes                                |
 
 ## Why a CLI in Sprint 4?
 
-Sprint 5 introduces the Redis Streams job queue + worker pool. The Sprint 4
-engine owns *both* the schedule and the execution loop in-process so the
-crown-jewel sprint can focus on getting DAG semantics right before
-distribution semantics enter the picture. The `Runner` interface in
-`internal/exec/runner.go` (lands in S04-08) is the seam Sprint 5 lifts out
-into a queue producer + a worker that wraps the same `Execute` calls.
+Sprint 5 introduces the Redis Streams job queue + worker pool. The
+Sprint 4 engine owns both the schedule and the execution loop
+in-process so the crown-jewel sprint can focus on getting DAG
+semantics right before distribution semantics enter the picture. The
+`Runner` and `Storer` interfaces are sized for Sprint 5's lift: the
+in-process call becomes a queue producer + a worker process that wraps
+the same `Executor.Execute` calls behind the consumer-group loop.
+
+## ADRs that shape this package
+
+- [ADR-007](../../.helm/DECISIONS.md#adr-007) — zod-source-of-truth for the DAG schema
+- [ADR-009](../../.helm/DECISIONS.md#adr-009) — JSON Schema library: `santhosh-tekuri/jsonschema/v6`
+- [ADR-010](../../.helm/DECISIONS.md#adr-010) — Executor interface + plugin registry
+- [ADR-011](../../.helm/DECISIONS.md#adr-011) — Hand-rolled Go template engine mirroring the TS source
+- [ADR-012](../../.helm/DECISIONS.md#adr-012) — `database/sql` + `pgx/v5/stdlib`, no ORM

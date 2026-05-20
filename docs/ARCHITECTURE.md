@@ -25,6 +25,8 @@ The interesting parts are all in the engine layer: topological scheduling, paral
 
 ## 3. Data flow
 
+> **Sprint-4 path (what actually works today):** Manual trigger only, via the engine CLI; the runner walks topo levels in-process, calls `executor.Execute` directly, and writes I/O straight to Postgres. The "enqueue → worker pool → pub/sub" lines below describe the Sprint-5+ end state; in Sprint 4 those steps collapse into one Go goroutine inside `runner.Run`.
+
 ```
 User edits a workflow in the React Flow canvas
         │  (saved as DAG JSON via gateway)
@@ -143,12 +145,15 @@ The DAG is the canonical contract between the frontend (React Flow), the gateway
 
 ## 7. Concurrency, delivery, and idempotency contracts
 
-- **Queue:** Redis Streams with a single consumer group per worker type. Provides at-least-once delivery.
+> **Sprint 4 status:** the engine ships as an in-process **CLI** (`engine run <workflowID>`) that owns both topo walking and the inner execution loop. The contracts below are the **Sprint 5+** target shape; the Sprint-4 implementation is a single-process subset of them. The seams that Sprint 5 needs are already in place: `runner.Storer` (narrow Postgres interface — swap for "enqueue a job" + "ack a job"), `exec.Executor` (per-node-type dispatch, ready to wrap behind a worker), `exec.PermanentError` (drives the retry classifier), and `dag.TopoLevels` (level groups are the unit of parallel dispatch).
+
+- **Queue:** Redis Streams with a single consumer group per worker type. Provides at-least-once delivery. *(Sprint 5; Sprint 4 calls `executor.Execute` in-process.)*
 - **Idempotency:** Each `node_run` row has a unique `(run_id, node_id, attempt)` key. A re-delivered job for a node whose `node_run` is already in a terminal success state is acked as a no-op.
-- **Join semantics:** A node is enqueued **only when all its parent nodes have succeeded** (engine tracks pending parent count per node per run).
-- **Parallelism:** Nodes at the same topological level are dispatched simultaneously and processed by whichever workers are free.
-- **Retries:** Per-node policy with exponential backoff + jitter. Transient errors (5xx, timeouts) retry; permanent errors (4xx config errors, template-resolution failures) do not. After max attempts, the job goes to a dead-letter stream and the `node_run` is marked failed.
-- **Cancellation:** `POST /runs/:id/cancel` sets the run to `cancelling`; pending nodes are skipped, in-flight ones complete (or honor cooperative cancellation via context).
+- **Join semantics:** A node is dispatched **only when all its parent nodes have succeeded** (Sprint 4 satisfies this via `dag.TopoLevels` — a node only appears in level *i* when every parent has appeared in some level < *i*; Sprint 5 satisfies it via a per-node pending-parent-counter in Redis).
+- **Parallelism:** Nodes at the same topological level are dispatched simultaneously and processed by whichever workers are free. *(Sprint 4 executes within-level sequentially; the level-group abstraction is the seam Sprint 6 fans out.)*
+- **Retries:** Per-node policy with exponential backoff + jitter. Transient errors (5xx, timeouts) retry; permanent errors (4xx config errors, template-resolution failures) do not. *(Sprint 4 classifies via `exec.PermanentError`; the retry loop arrives in Sprint 6.)* After max attempts, the job goes to a dead-letter stream and the `node_run` is marked failed.
+- **First-failure handling (Sprint 4):** the runner persists the failing node's error onto the `runs.error` column, flips every still-pending `node_run` to `skipped` with its `finished_at` set, and returns a populated `RunResult` so the CLI can print a uniform summary even for failed runs.
+- **Cancellation:** `POST /runs/:id/cancel` sets the run to `cancelling`; pending nodes are skipped, in-flight ones complete (or honor cooperative cancellation via context). *(Sprint 6.)*
 
 ## 8. Plugin architecture
 

@@ -164,11 +164,11 @@ See [PROGRESS.md](.helm/PROGRESS.md) for the full sprint board.
 
 | Sprint | Status |
 |---|---|
-| 0 — Foundation | 🟡 in progress |
-| 1 — Infrastructure | ⬜ |
-| 2 — Auth + gateway | ⬜ |
-| 3 — Workflow CRUD + DAG schema | ⬜ |
-| 4 — Engine: DAG execution core | ⬜ |
+| 0 — Foundation | ✅ |
+| 1 — Infrastructure | ✅ |
+| 2 — Auth + gateway | ✅ |
+| 3 — Workflow CRUD + DAG schema | ✅ |
+| 4 — Engine: DAG execution core | ✅ |
 | 5 — Redis queue + worker pool | ⬜ |
 | 6 — Parallelism + retries + backoff | ⬜ |
 | 7 — Triggers: webhook + cron | ⬜ |
