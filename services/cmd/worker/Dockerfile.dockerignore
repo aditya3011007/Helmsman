@@ -16,6 +16,11 @@
 # Language / build artifacts
 **/node_modules
 **/dist
+# Must come AFTER `**/dist`: the worker re-parses the DAG JSON Schema
+# artifact on every job (S05-05 processor + BUG-003), so the schema has
+# to ride along in the image.
+!packages/shared-types/dist
+!packages/shared-types/dist/dag-schema.json
 **/coverage
 **/.next
 **/.vitest
@@ -39,9 +44,19 @@ services/ai-service
 services/frontend
 services/cmd/engine
 
-# packages/ is not consumed by the worker today (the shared-types schema
-# artifact is engine-side at run-create time). Exclude in full.
-packages
+# Everything else under packages/ stays excluded; only the schema artifact
+# above is needed.
+packages/shared-types/src
+packages/shared-types/tests
+packages/shared-types/scripts
+packages/shared-types/node_modules
+packages/shared-types/package.json
+packages/shared-types/package-lock.json
+packages/shared-types/tsconfig.json
+packages/shared-types/.eslintrc.cjs
+packages/shared-types/.prettierrc
+packages/shared-types/vitest.config.ts
+packages/shared-types/README.md
 
 infra
 scripts

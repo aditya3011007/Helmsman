@@ -39,10 +39,11 @@ WORKDIR /app
 
 COPY --from=build /out/worker /usr/local/bin/worker
 
-# The worker doesn't currently need the shared-types JSON Schema
-# artifact (parsing happens engine-side at run-create time) so we don't
-# bake it in. If S05-05 ends up needing to re-validate DAGs on the
-# worker side, add the COPY here and un-exclude in Dockerfile.dockerignore.
+# Shared-types DAG JSON Schema artifact. S05-05's processor re-parses
+# the DAG on every job inside Processor.process so the worker needs the
+# same schema artifact the engine ships. Path matches one of
+# SchemaSearchPaths in internal/dag/schema.go. See BUG-003.
+COPY packages/shared-types/dist/dag-schema.json /opt/shared-types/dist/dag-schema.json
 
 USER helmsman
 ENV ENGINE_LOG_FORMAT=json
