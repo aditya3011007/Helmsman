@@ -1,0 +1,54 @@
+# BuildKit picks up this file in preference to the repo-root .dockerignore
+# when building services/cmd/worker/Dockerfile.
+# Paths are relative to the build context (repo root).
+
+# VCS / local
+.git
+.gitignore
+.gitattributes
+.helm
+.claude
+.idea
+.vscode
+*.swp
+.DS_Store
+
+# Language / build artifacts
+**/node_modules
+**/dist
+**/coverage
+**/.next
+**/.vitest
+**/__pycache__
+**/.venv
+**/venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.tsbuildinfo
+**/.eslintcache
+services/bin
+services/coverage.out
+
+# Other services don't belong in the worker image. The worker doesn't
+# need the engine CLI's main package either — only the shared internal/
+# packages, which live at services/internal/ and are picked up via the
+# services/. COPY in the Dockerfile.
+services/gateway
+services/ai-service
+services/frontend
+services/cmd/engine
+
+# packages/ is not consumed by the worker today (the shared-types schema
+# artifact is engine-side at run-create time). Exclude in full.
+packages
+
+infra
+scripts
+docs
+tests
+
+# Env files — never bake credentials.
+.env
+.env.*
+!.env.example

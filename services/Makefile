@@ -21,13 +21,14 @@ LDFLAGS   := -s -w \
 	-X github.com/helmsman/helmsman/internal/version.Commit=$(GIT_SHA) \
 	-X github.com/helmsman/helmsman/internal/version.BuildDate=$(BUILD_TS)
 
-.PHONY: help build build-engine run-engine version \
+.PHONY: help build build-engine build-worker run-engine version \
         lint typecheck test-unit test-coverage clean tidy
 
 help:
 	@echo "Go monorepo targets:"
 	@echo "  build           Build every binary under cmd/"
 	@echo "  build-engine    Build cmd/engine → bin/engine"
+	@echo "  build-worker    Build cmd/worker → bin/worker"
 	@echo "  lint            golangci-lint (if installed, else go vet)"
 	@echo "  typecheck       go vet ./..."
 	@echo "  test-unit       go test ./..."
@@ -36,12 +37,14 @@ help:
 	@echo "  clean           rm bin/ + coverage.out"
 
 # ───────── Build ─────────
-# `build` builds every binary present under cmd/. New binaries (the worker
-# lands in S05-04) extend this list rather than gating behind conditionals.
-build: build-engine
+# `build` builds every binary present under cmd/.
+build: build-engine build-worker
 
 build-engine: $(BIN_DIR)
 	$(GO) build -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/engine ./cmd/engine
+
+build-worker: $(BIN_DIR)
+	$(GO) build -ldflags '$(LDFLAGS)' -o $(BIN_DIR)/worker ./cmd/worker
 
 $(BIN_DIR):
 	@mkdir -p $(BIN_DIR)
