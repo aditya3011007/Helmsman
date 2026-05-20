@@ -66,16 +66,21 @@ type RunResult struct {
 	Duration time.Duration
 }
 
-// Run executes dag end-to-end. run + nodeRuns are the freshly-created
-// run skeleton from store.CreateRun. The caller owns transactional
-// boundaries above this layer — Run only mutates rows that already
-// exist.
+// RunInProcess executes dag end-to-end, in-process, sequentially —
+// without going through the Redis-Streams job queue or the worker
+// pool. Kept after Sprint 5's distributed rewrite (S05-03) as a test
+// harness: unit tests that drive the engine without spinning up Redis
+// + workers call this method.
+//
+// Production callers should use the distributed path via
+// (*Dispatcher).Start (see dispatcher.go); the engine CLI's `engine
+// run` subcommand uses that path.
 //
 // On the first node failure, every still-pending node is marked
 // skipped and the run is marked failed with the offending node's error
 // as the run.error. Returns a non-nil RunResult even on failure so the
 // CLI has a uniform shape to print.
-func (r *Runner) Run(ctx context.Context, run *store.Run, d *dag.Dag, nodeRuns []*store.NodeRun) (*RunResult, error) {
+func (r *Runner) RunInProcess(ctx context.Context, run *store.Run, d *dag.Dag, nodeRuns []*store.NodeRun) (*RunResult, error) {
 	startedAt := r.now()
 	result := &RunResult{RunID: run.ID, Status: store.RunSuccess, Nodes: make([]NodeResult, 0, len(d.Nodes))}
 

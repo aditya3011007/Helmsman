@@ -81,7 +81,10 @@ services/                          # Go module: github.com/helmsman/helmsman
 3. **Parse + validate the DAG** (`dag.ParseAndValidate`; cross-language schema check via the shared-types artifact at `packages/shared-types/dist/dag-schema.json` or `/opt/shared-types/dist/dag-schema.json` inside the container).
 4. **Create the run skeleton** in a single transaction (`store.CreateRun`): one `runs` row + N `node_runs` rows (status=pending, attempt=1).
 5. **Construct the per-run registry** with the trigger payload bound to `trigger.manual` (`exec.RegisterBuiltins`).
-6. **Drive the runner** (`runner.Runner.Run`): walks `dag.TopoLevels`; for each node — builds inputs from direct parents' outputs, resolves config templates, persists running, dispatches via the registry, persists terminal status + output. First failure marks remaining nodes skipped and finishes the run failed.
+6. **Hand off to the dispatcher** (`runner.NewDispatcher(...).Start`): initializes the per-run pending-parent counter in Redis (ADR-015), enqueues every root-level node to the Streams job queue (ADR-014), then returns. Workers (`services/cmd/worker/`) take over from here.
+7. **Poll Postgres for terminal status** (`waitForRunTerminal`): every 250 ms (override via `ENGINE_RUN_POLL_MS`) reload `node_runs` and print newly-terminal rows; then check `runs.status`. Exits the loop when the run reaches a terminal status. Max wait via `ENGINE_RUN_POLL_TIMEOUT_MS` (default 5 min).
+
+> The Sprint-4 in-process driver (`runner.RunInProcess`) is kept as a test helper — used by unit tests that don't need to spin up Redis + workers.
 7. **Print summary + exit**: one line per executed node + one final run line. Exit code 0 (success), 1 (node failure), or 2 (operational).
 
 ## Build & run (host)

@@ -108,7 +108,7 @@ func TestRunner_LinearAllSuccess(t *testing.T) {
 	fs := newFakeStore()
 	r := runner.New(fs, reg)
 
-	res, err := r.Run(context.Background(), run, d, nrs)
+	res, err := r.RunInProcess(context.Background(), run, d, nrs)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestRunner_DiamondInputsFromBothParents(t *testing.T) {
 	})
 
 	r := runner.New(newFakeStore(), reg)
-	if _, err := r.Run(context.Background(), run, d, nrs); err != nil {
+	if _, err := r.RunInProcess(context.Background(), run, d, nrs); err != nil {
 		t.Fatalf("err: %v", err)
 	}
 	if _, ok := gotInputs["b"]; !ok {
@@ -202,7 +202,7 @@ func TestRunner_TemplateResolutionInConfig(t *testing.T) {
 	})
 
 	r := runner.New(newFakeStore(), reg)
-	if _, err := r.Run(context.Background(), run, d, nrs); err != nil {
+	if _, err := r.RunInProcess(context.Background(), run, d, nrs); err != nil {
 		t.Fatalf("err: %v", err)
 	}
 	if seenConfig["target"] != "resolved!" {
@@ -231,7 +231,7 @@ func TestRunner_FirstFailureStopsRunAndSkipsRest(t *testing.T) {
 
 	fs := newFakeStore()
 	r := runner.New(fs, reg)
-	res, err := r.Run(context.Background(), run, d, nrs)
+	res, err := r.RunInProcess(context.Background(), run, d, nrs)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -277,7 +277,7 @@ func TestRunner_TemplateMissPermanentFailure(t *testing.T) {
 	reg.Register("test.act", &fakeExecutor{out: exec.Output{"ok": true}})
 
 	fs := newFakeStore()
-	res, err := runner.New(fs, reg).Run(context.Background(), run, d, nrs)
+	res, err := runner.New(fs, reg).RunInProcess(context.Background(), run, d, nrs)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -296,7 +296,7 @@ func TestRunner_UnknownNodeTypePermanentFailure(t *testing.T) {
 	run, nrs := newRunSkeleton(t, []string{"n1"})
 	reg := exec.NewRegistry() // empty
 
-	res, err := runner.New(newFakeStore(), reg).Run(context.Background(), run, d, nrs)
+	res, err := runner.New(newFakeStore(), reg).RunInProcess(context.Background(), run, d, nrs)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestRunner_PartialOutputPersistedOnExecutorError(t *testing.T) {
 	})
 
 	fs := newFakeStore()
-	res, _ := runner.New(fs, reg).Run(context.Background(), run, d, nrs)
+	res, _ := runner.New(fs, reg).RunInProcess(context.Background(), run, d, nrs)
 	if res.Status != store.RunFailed {
 		t.Errorf("status: got %q", res.Status)
 	}

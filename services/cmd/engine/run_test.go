@@ -11,8 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/helmsman/helmsman/internal/exec"
-	"github.com/helmsman/helmsman/internal/runner"
+	"github.com/helmsman/helmsman/internal/store"
 )
 
 // ─── loadPayload ─────────────────────────────────────────────────────────────
@@ -73,23 +72,29 @@ func TestLoadPayload_BadJSON(t *testing.T) {
 
 // ─── printNodeLine ───────────────────────────────────────────────────────────
 
-func TestPrintNodeLine_Success(t *testing.T) {
+// ─── printPolledNodeLine (Sprint 5 replacement for printNodeLine) ───────────
+
+func TestPrintPolledNodeLine_Success(t *testing.T) {
+	started := time.Now()
+	finished := started.Add(7 * time.Millisecond)
 	var buf bytes.Buffer
-	printNodeLine(&buf, runner.NodeResult{
-		NodeID: "n1", NodeType: "trigger.manual", Duration: 7 * time.Millisecond,
-		Output: exec.Output{"ok": true},
+	printPolledNodeLine(&buf, &store.NodeRun{
+		NodeID: "n1", NodeType: "trigger.manual", Status: store.NodeSuccess,
+		StartedAt: &started, FinishedAt: &finished,
 	})
 	out := buf.String()
-	if !strings.Contains(out, "✓ n1 trigger.manual ok") || !strings.Contains(out, "7ms") {
+	if !strings.Contains(out, "✓ n1 trigger.manual success") || !strings.Contains(out, "7ms") {
 		t.Errorf("unexpected line: %q", out)
 	}
 }
 
-func TestPrintNodeLine_Failure(t *testing.T) {
+func TestPrintPolledNodeLine_Failure(t *testing.T) {
+	started := time.Now()
+	finished := started.Add(250 * time.Millisecond)
 	var buf bytes.Buffer
-	printNodeLine(&buf, runner.NodeResult{
-		NodeID: "n2", NodeType: "action.http", Duration: 250 * time.Millisecond,
-		Error: exec.Permanentf("boom"),
+	printPolledNodeLine(&buf, &store.NodeRun{
+		NodeID: "n2", NodeType: "action.http", Status: store.NodeFailed,
+		StartedAt: &started, FinishedAt: &finished, Error: "boom",
 	})
 	out := buf.String()
 	if !strings.Contains(out, "✗ n2 action.http failed") {
@@ -97,6 +102,52 @@ func TestPrintNodeLine_Failure(t *testing.T) {
 	}
 	if !strings.Contains(out, "boom") {
 		t.Errorf("expected error message, got %q", out)
+	}
+}
+
+func TestPrintPolledNodeLine_Skipped(t *testing.T) {
+	var buf bytes.Buffer
+	printPolledNodeLine(&buf, &store.NodeRun{
+		NodeID: "n3", NodeType: "action.transform", Status: store.NodeSkipped,
+	})
+	if !strings.Contains(buf.String(), "⊘ n3 action.transform skipped") {
+		t.Errorf("unexpected line: %q", buf.String())
+	}
+}
+
+// ─── isTerminalNodeStatus / pollIntervalFromEnv / pollTimeoutFromEnv ───────
+
+func TestIsTerminalNodeStatus(t *testing.T) {
+	for _, s := range []string{store.NodeSuccess, store.NodeFailed, store.NodeSkipped} {
+		if !isTerminalNodeStatus(s) {
+			t.Errorf("expected %s terminal", s)
+		}
+	}
+	for _, s := range []string{store.NodePending, store.NodeRunning, ""} {
+		if isTerminalNodeStatus(s) {
+			t.Errorf("expected %s non-terminal", s)
+		}
+	}
+}
+
+func TestPollIntervalFromEnv_Default(t *testing.T) {
+	t.Setenv("ENGINE_RUN_POLL_MS", "")
+	if pollIntervalFromEnv() != 250*time.Millisecond {
+		t.Errorf("default poll interval wrong")
+	}
+}
+
+func TestPollIntervalFromEnv_Override(t *testing.T) {
+	t.Setenv("ENGINE_RUN_POLL_MS", "750")
+	if pollIntervalFromEnv() != 750*time.Millisecond {
+		t.Errorf("override poll interval wrong")
+	}
+}
+
+func TestPollIntervalFromEnv_BadValueFallsBack(t *testing.T) {
+	t.Setenv("ENGINE_RUN_POLL_MS", "not-a-number")
+	if pollIntervalFromEnv() != 250*time.Millisecond {
+		t.Errorf("bad value should fall back to default")
 	}
 }
 

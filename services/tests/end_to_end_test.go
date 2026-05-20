@@ -149,7 +149,7 @@ func TestEndToEnd_TriggerHTTPTransformLinearRun(t *testing.T) {
 	reg := exec.NewRegistry()
 	exec.RegisterBuiltins(reg, nil)
 
-	res, opErr := runner.New(s, reg).Run(ctx, run, d, nodeRuns)
+	res, opErr := runner.New(s, reg).RunInProcess(ctx, run, d, nodeRuns)
 	if opErr != nil {
 		t.Fatalf("runner op error: %v", opErr)
 	}
@@ -291,7 +291,7 @@ func TestEndToEnd_FailingNodeMarksRunFailedAndSkipsDownstream(t *testing.T) {
 	reg := exec.NewRegistry()
 	exec.RegisterBuiltins(reg, nil)
 
-	res, _ := runner.New(s, reg).Run(ctx, run, d, nodeRuns)
+	res, _ := runner.New(s, reg).RunInProcess(ctx, run, d, nodeRuns)
 	if res.Status != store.RunFailed {
 		t.Fatalf("status: got %q, want failed", res.Status)
 	}
