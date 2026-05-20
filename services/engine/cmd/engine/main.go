@@ -21,10 +21,10 @@ Usage:
   engine <subcommand> [args...]
 
 Subcommands:
-  version      Print build version, commit, and date.
-  help         Show this message.
-
-(Sprint 4 in progress: the 'run' subcommand lands in story S04-09.)
+  run <workflowID>  Execute a workflow end-to-end against Postgres.
+                    Flags: --version N --trigger manual|webhook|schedule --input <json|@file>
+  version           Print build version, commit, and date.
+  help              Show this message.
 `
 
 func main() {
@@ -47,6 +47,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		fmt.Fprint(stdout, usageText)
 		return 0
+	case "run":
+		return runCmd(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "engine: unknown subcommand %q\n\n", args[0])
 		fmt.Fprint(stderr, usageText)
