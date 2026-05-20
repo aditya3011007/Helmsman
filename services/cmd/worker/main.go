@@ -128,11 +128,16 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 
 	prod := queue.NewProducer(rdb)
 	disp := runner.NewDispatcher(s, runner.QueueProducerAdapter{P: prod}, rdb)
-	proc := worker.New(s, reg, disp, logger, worker.Config{})
+	proc := worker.New(s, reg, disp, logger, worker.Config{
+		WorkerID: cfg.ConsumerID, // stamps node_runs.worker_id on every update
+	})
 
 	// Cancellable context drives all goroutines.
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
+
+	// Embedded /health HTTP server (docker-compose healthcheck target).
+	startHealthServer(runCtx, s, rdb, logger.With("role", "health"))
 
 	var wg sync.WaitGroup
 

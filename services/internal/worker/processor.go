@@ -52,14 +52,15 @@ type JoinHook interface {
 // One Processor per worker goroutine; carries its own per-workflow
 // DAG cache so a hot workflow parses only once per goroutine.
 type Processor struct {
-	store      ProcessorStore
-	registry   *exec.Registry
-	join       JoinHook
-	logger     *slog.Logger
+	store       ProcessorStore
+	registry    *exec.Registry
+	join        JoinHook
+	logger      *slog.Logger
 	nodeTimeout time.Duration
+	workerID    string
 
-	dagCache   *dagCache
-	now        func() time.Time
+	dagCache *dagCache
+	now      func() time.Time
 }
 
 // Config tunes processor behavior. Zero values give safe defaults.
@@ -68,6 +69,10 @@ type Config struct {
 	NodeTimeout time.Duration
 	// DagCacheSize caps the in-memory parsed-DAG cache. Default 32.
 	DagCacheSize int
+	// WorkerID stamps every UpdateNodeRun call so the node_runs row
+	// records which worker (queue.Consumer ID) processed the attempt.
+	// Empty = don't stamp (leaves the column as-is via COALESCE in SQL).
+	WorkerID string
 }
 
 // New constructs a Processor.
@@ -87,6 +92,7 @@ func New(s ProcessorStore, r *exec.Registry, j JoinHook, logger *slog.Logger, cf
 		join:        j,
 		logger:      logger,
 		nodeTimeout: cfg.NodeTimeout,
+		workerID:    cfg.WorkerID,
 		dagCache:    newDagCache(cfg.DagCacheSize),
 		now:         time.Now,
 	}
@@ -174,6 +180,7 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
 		Status:       store.NodeRunning,
 		InputJSON:    inputJSON,
+		WorkerID:     p.workerID,
 		SetStartedAt: true,
 	}); err != nil {
 		logger.Error("persist running failed", "error", err.Error())
@@ -208,6 +215,7 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 		Status:        store.NodeSuccess,
 		InputJSON:     inputJSON,
 		OutputJSON:    outBytes,
+		WorkerID:      p.workerID,
 		SetFinishedAt: true,
 	}); err != nil {
 		logger.Error("persist success failed", "error", err.Error())
@@ -256,6 +264,7 @@ func (p *Processor) failPersistAndJoin(
 		InputJSON:     inputJSON,
 		OutputJSON:    outputJSON,
 		Error:         errMsg,
+		WorkerID:      p.workerID,
 		SetFinishedAt: true,
 	}); err != nil {
 		logger.Error("persist failure failed", "error", err.Error())

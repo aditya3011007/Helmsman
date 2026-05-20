@@ -195,29 +195,29 @@ services:
       retries: 5
       start_period: 30s
 
-  # ─────────────────────── Engine (Go DAG executor) ──────────────────
-  # Sprint 4 ships the engine as an on-demand CLI, not a long-running
-  # daemon. The `tools` profile keeps it out of `docker compose up`;
-  # invoke it explicitly:
+  # ─────────────────────── Engine (Go DAG dispatcher CLI) ────────────
+  # The engine remains an on-demand CLI even after Sprint 5's distributed
+  # rewrite — `engine run <workflowID>` enqueues root jobs to the
+  # Redis-Streams queue (helmsman:jobs), then polls Postgres until the
+  # run terminates. The `tools` profile keeps it out of
+  # `docker compose up`; invoke explicitly:
   #
   #   docker compose --profile tools build engine
   #   docker compose run --rm engine version
-  #   docker compose run --rm engine run <workflowID>   # (lands in S04-09)
+  #   docker compose run --rm engine run <workflowID>
   #
-  # Sprint 5 will lift the inner execution loop into a Redis Streams
-  # worker that DOES run persistently; this stanza will lose `profiles:`
-  # at that point and gain a `command:` + healthcheck.
+  # Long-running daemon mode (engine serve) lands in Sprint 7 (cron +
+  # webhook).
   engine:
     profiles: [tools]
     build:
-      # Repo root as the build context so the engine binary can later
-      # bake in (or read alongside) packages/shared-types/dist artifacts.
       context: ./
       dockerfile: services/cmd/engine/Dockerfile
     image: helmsman/engine:dev
     container_name: helmsman-engine
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-helmsman}:${POSTGRES_PASSWORD:-helmsman_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-helmsman}
+      REDIS_URL: redis://redis:6379/0
       ENGINE_LOG_FORMAT: ${ENGINE_LOG_FORMAT:-json}
       ENGINE_ALLOW_PRIVATE_HTTP: ${ENGINE_ALLOW_PRIVATE_HTTP:-false}
     depends_on:
@@ -226,3 +226,46 @@ services:
       redis:
         condition: service_healthy
     networks: [helmsman]
+
+  # ─────────────────────── Worker (Go job consumer) ──────────────────
+  # Long-running Sprint-5 service. Pulls from the Redis-Streams
+  # consumer group `helmsman:workers`, executes nodes via the shared
+  # exec.Registry, persists results, and drives Dispatcher.OnNode*.
+  #
+  # The default replica count is 3 (per Sprint-5 acceptance criteria);
+  # scale at runtime with:
+  #   docker compose up -d --scale worker=N
+  #
+  # Healthcheck targets the embedded /health endpoint (Postgres + Redis
+  # ping). The busybox wget that ships in alpine satisfies the spider
+  # request.
+  worker:
+    build:
+      context: ./
+      dockerfile: services/cmd/worker/Dockerfile
+    image: helmsman/worker:dev
+    # NO `container_name` — compose auto-generates `helmsman-worker-N` per
+    # replica. `--scale worker=N` requires unique container names.
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-helmsman}:${POSTGRES_PASSWORD:-helmsman_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-helmsman}
+      REDIS_URL: redis://redis:6379/0
+      ENGINE_LOG_FORMAT: ${ENGINE_LOG_FORMAT:-json}
+      ENGINE_ALLOW_PRIVATE_HTTP: ${ENGINE_ALLOW_PRIVATE_HTTP:-false}
+      WORKER_HEALTH_ADDR: ":8090"
+      # Consumer ID falls back to the container hostname (compose
+      # generates unique hostnames per replica), so worker_id on each
+      # node_runs row identifies which replica processed it.
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [helmsman]
+    deploy:
+      replicas: ${WORKER_REPLICAS:-3}
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8090/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s

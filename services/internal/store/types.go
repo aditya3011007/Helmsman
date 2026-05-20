@@ -69,6 +69,11 @@ type NodeRun struct {
 	StartedAt  *time.Time
 	FinishedAt *time.Time
 	Error      string
+	// WorkerID is the queue.Consumer ID of the worker that processed
+	// this attempt (Sprint 5+, S05-06). Empty when the row was driven
+	// by the in-process runner (tests, or the Sprint-4 RunInProcess
+	// path) or hasn't been claimed yet.
+	WorkerID string
 }
 
 // CreateRunParams is the input to Store.CreateRun. Nodes is the

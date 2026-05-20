@@ -97,6 +97,22 @@ func TestNewLogger_TextFormat(t *testing.T) {
 	}
 }
 
+// ─── health endpoint env handling ────────────────────────────────────────────
+
+func TestHealthAddr_DefaultWhenEnvUnset(t *testing.T) {
+	t.Setenv(EnvHealthAddr, "")
+	if got := healthAddrFromEnvOrDefault(); got != defaultHealthAddr {
+		t.Errorf("default addr: got %q, want %q", got, defaultHealthAddr)
+	}
+}
+
+func TestHealthAddr_EnvOverride(t *testing.T) {
+	t.Setenv(EnvHealthAddr, ":9999")
+	if got := healthAddrFromEnvOrDefault(); got != ":9999" {
+		t.Errorf("override addr: got %q, want :9999", got)
+	}
+}
+
 // ─── run() with no Postgres available → operational exit code ────────────────
 //
 // Covers the early-return path in run() without standing up a real

@@ -122,6 +122,12 @@ type UpdateNodeRunParams struct {
 	OutputJSON []byte
 	Error      string
 
+	// WorkerID is the queue.Consumer ID of the worker writing this
+	// update (Sprint 5+). Empty string keeps the existing value via
+	// COALESCE so in-process updates (RunInProcess in tests) don't
+	// clobber a previously-recorded worker_id.
+	WorkerID string
+
 	// SetStartedAt and SetFinishedAt are explicit so callers control
 	// timing without having to compute timestamps themselves.
 	SetStartedAt  bool
@@ -151,11 +157,13 @@ func (s *Store) UpdateNodeRun(ctx context.Context, id uuid.UUID, p UpdateNodeRun
 		       input_json  = COALESCE($2::jsonb, input_json),
 		       output_json = COALESCE($3::jsonb, output_json),
 		       error       = NULLIF($4, ''),
+		       worker_id   = COALESCE(NULLIF($5, ''), worker_id),
 		       started_at  = %s,
 		       finished_at = %s
-		 WHERE id = $5`, startedExpr, finishedExpr)
+		 WHERE id = $6`, startedExpr, finishedExpr)
 	res, err := s.db.ExecContext(ctx, q,
-		p.Status, nullableJSON(p.InputJSON), nullableJSON(p.OutputJSON), p.Error, id,
+		p.Status, nullableJSON(p.InputJSON), nullableJSON(p.OutputJSON),
+		p.Error, p.WorkerID, id,
 	)
 	if err != nil {
 		return fmt.Errorf("store: update node_run %s: %w", id, err)
@@ -195,7 +203,8 @@ func (s *Store) FinishRun(ctx context.Context, runID uuid.UUID, status, errMsg s
 func (s *Store) LoadNodeRuns(ctx context.Context, runID uuid.UUID) ([]*NodeRun, error) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT id, run_id, node_id, node_type, status, input_json, output_json,
-		       attempt, started_at, finished_at, COALESCE(error, '')
+		       attempt, started_at, finished_at, COALESCE(error, ''),
+		       COALESCE(worker_id, '')
 		  FROM node_runs
 		 WHERE run_id = $1
 		 ORDER BY node_id`, runID)
@@ -210,7 +219,7 @@ func (s *Store) LoadNodeRuns(ctx context.Context, runID uuid.UUID) ([]*NodeRun, 
 		var input, output []byte
 		if err := rows.Scan(
 			&nr.ID, &nr.RunID, &nr.NodeID, &nr.NodeType, &nr.Status,
-			&input, &output, &nr.Attempt, &nr.StartedAt, &nr.FinishedAt, &nr.Error,
+			&input, &output, &nr.Attempt, &nr.StartedAt, &nr.FinishedAt, &nr.Error, &nr.WorkerID,
 		); err != nil {
 			return nil, fmt.Errorf("store: scan node_run: %w", err)
 		}
@@ -232,13 +241,14 @@ func (s *Store) GetNodeRun(ctx context.Context, runID uuid.UUID, nodeID string, 
 	var input, output []byte
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, run_id, node_id, node_type, status, input_json, output_json,
-		       attempt, started_at, finished_at, COALESCE(error, '')
+		       attempt, started_at, finished_at, COALESCE(error, ''),
+		       COALESCE(worker_id, '')
 		  FROM node_runs
 		 WHERE run_id = $1 AND node_id = $2 AND attempt = $3`,
 		runID, nodeID, attempt,
 	).Scan(
 		&nr.ID, &nr.RunID, &nr.NodeID, &nr.NodeType, &nr.Status,
-		&input, &output, &nr.Attempt, &nr.StartedAt, &nr.FinishedAt, &nr.Error,
+		&input, &output, &nr.Attempt, &nr.StartedAt, &nr.FinishedAt, &nr.Error, &nr.WorkerID,
 	)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
