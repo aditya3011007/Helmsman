@@ -175,6 +175,39 @@ func (s *Store) UpdateNodeRun(ctx context.Context, id uuid.UUID, p UpdateNodeRun
 	return nil
 }
 
+// InsertRetryNodeRun inserts a new pending node_runs row for the next
+// retry attempt. Called by the worker after a transient failure when
+// attempt < MAX_ATTEMPTS. Returns the freshly-created row.
+//
+// The (run_id, node_id, attempt) unique constraint catches a race
+// where two workers both try to schedule the same retry — the loser
+// gets ErrNotFound (a sentinel for "another worker already created
+// this") and can ack without duplicate effort.
+func (s *Store) InsertRetryNodeRun(ctx context.Context, runID uuid.UUID, nodeID, nodeType string, attempt int) (*NodeRun, error) {
+	nr := &NodeRun{
+		RunID:    runID,
+		NodeID:   nodeID,
+		NodeType: nodeType,
+		Status:   NodePending,
+		Attempt:  attempt,
+	}
+	err := s.db.QueryRowContext(ctx, `
+		INSERT INTO node_runs (run_id, node_id, node_type, status, attempt)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (run_id, node_id, attempt) DO NOTHING
+		RETURNING id`,
+		runID, nodeID, nodeType, NodePending, attempt,
+	).Scan(&nr.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Another worker won the race.
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("store: insert retry node_run (%s,%s,%d): %w", runID, nodeID, attempt, err)
+	}
+	return nr, nil
+}
+
 // FinishRun marks a run as completed (success/failed/cancelled). Sets
 // finished_at to now and writes errMsg into runs.error when non-empty.
 // Never reverts a row that is already in a terminal state — but enforces

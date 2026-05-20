@@ -120,6 +120,26 @@ func (f *fakeStore) FinishRun(_ context.Context, runID uuid.UUID, status, errMsg
 	return nil
 }
 
+func (f *fakeStore) InsertRetryNodeRun(_ context.Context, runID uuid.UUID, nodeID, nodeType string, attempt int) (*store.NodeRun, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	// Idempotency: if a row with (run_id, node_id, attempt) already exists,
+	// return ErrNotFound to mirror the real ON CONFLICT DO NOTHING path.
+	for _, nr := range f.nodeRuns {
+		if nr.RunID == runID && nr.NodeID == nodeID && nr.Attempt == attempt {
+			return nil, store.ErrNotFound
+		}
+	}
+	id := uuid.New()
+	nr := &store.NodeRun{
+		ID: id, RunID: runID, NodeID: nodeID, NodeType: nodeType,
+		Status: store.NodePending, Attempt: attempt,
+	}
+	f.nodeRuns[id] = nr
+	cp := *nr
+	return &cp, nil
+}
+
 // fakeJoin records every OnNodeSuccess/OnNodeFailure call.
 type fakeJoin struct {
 	mu        sync.Mutex
@@ -237,7 +257,7 @@ func TestProcessor_SuccessPathPersistsAndDispatchesJoin(t *testing.T) {
 		},
 	})
 
-	p := worker.New(fs, reg, fj, slogTestLogger(), worker.Config{})
+	p := worker.New(fs, reg, fj, nil, slogTestLogger(), worker.Config{})
 
 	// Build a delivery for n2 attempt 1.
 	d := deliveryFor(t, runID, "n2", 1)
@@ -273,7 +293,7 @@ func TestProcessor_IdempotentOnTerminalNodeRun(t *testing.T) {
 	reg := exec.NewRegistry()
 	reg.Register("action.transform", &fakeExecutor{out: exec.Output{"should": "not run"}})
 
-	p := worker.New(fs, reg, fj, slogTestLogger(), worker.Config{})
+	p := worker.New(fs, reg, fj, nil, slogTestLogger(), worker.Config{})
 	d := deliveryFor(t, runID, "n2", 1)
 	status, err := p.Process(context.Background(), d)
 	if err != nil {
@@ -308,7 +328,7 @@ func TestProcessor_ExecutorFailureCallsOnNodeFailureWithCause(t *testing.T) {
 	boom := errors.New("ka-boom")
 	reg.Register("action.transform", &fakeExecutor{err: boom})
 
-	p := worker.New(fs, reg, fj, slogTestLogger(), worker.Config{})
+	p := worker.New(fs, reg, fj, nil, slogTestLogger(), worker.Config{})
 	d := deliveryFor(t, runID, "n2", 1)
 	status, err := p.Process(context.Background(), d)
 	if err != nil {
@@ -340,7 +360,7 @@ func TestProcessor_UnknownExecutorIsPermanentFailure(t *testing.T) {
 
 	reg := exec.NewRegistry() // empty — no action.transform registered
 
-	p := worker.New(fs, reg, fj, slogTestLogger(), worker.Config{})
+	p := worker.New(fs, reg, fj, nil, slogTestLogger(), worker.Config{})
 	d := deliveryFor(t, runID, "n2", 1)
 	status, err := p.Process(context.Background(), d)
 	if err != nil {
@@ -374,7 +394,7 @@ func TestProcessor_PanickingExecutorIsRecovered(t *testing.T) {
 		},
 	})
 
-	p := worker.New(fs, reg, fj, slogTestLogger(), worker.Config{})
+	p := worker.New(fs, reg, fj, nil, slogTestLogger(), worker.Config{})
 	d := deliveryFor(t, runID, "n2", 1)
 	status, err := p.Process(context.Background(), d)
 	if err != nil {
@@ -410,7 +430,7 @@ func TestProcessor_TemplateResolutionFailureIsPermanent(t *testing.T) {
 	reg := exec.NewRegistry()
 	reg.Register("action.transform", &fakeExecutor{out: exec.Output{"ok": true}})
 
-	p := worker.New(fs, reg, fj, slogTestLogger(), worker.Config{})
+	p := worker.New(fs, reg, fj, nil, slogTestLogger(), worker.Config{})
 	d := deliveryFor(t, runID, "n2", 1)
 	status, err := p.Process(context.Background(), d)
 	if err != nil {
@@ -432,7 +452,7 @@ func TestProcessor_OperationalErrorOnGetNodeRunPropagates(t *testing.T) {
 	fj := &fakeJoin{}
 	reg := exec.NewRegistry()
 
-	p := worker.New(fs, reg, fj, slogTestLogger(), worker.Config{})
+	p := worker.New(fs, reg, fj, nil, slogTestLogger(), worker.Config{})
 	d := deliveryFor(t, uuid.New(), "ghost", 1)
 	status, err := p.Process(context.Background(), d)
 	if err == nil {
@@ -440,6 +460,186 @@ func TestProcessor_OperationalErrorOnGetNodeRunPropagates(t *testing.T) {
 	}
 	if status != "" {
 		t.Errorf("status on op-error: got %q, want empty", status)
+	}
+}
+
+// ─── Retry / DLQ / Max-attempts ──────────────────────────────────────────────
+
+// fakeProducer records every Enqueue + EnqueueDLQ call.
+type fakeProducer struct {
+	mu        sync.Mutex
+	enqueued  []jobs.Job
+	dlq       []dlqEntry
+	enqErr    error
+	dlqErr    error
+}
+
+type dlqEntry struct {
+	Raw    []byte
+	Reason string
+}
+
+func (f *fakeProducer) Enqueue(_ context.Context, j jobs.Job) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.enqErr != nil {
+		return "", f.enqErr
+	}
+	f.enqueued = append(f.enqueued, j)
+	return uuid.NewString(), nil
+}
+
+func (f *fakeProducer) EnqueueDLQ(_ context.Context, raw []byte, reason string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.dlqErr != nil {
+		return "", f.dlqErr
+	}
+	f.dlq = append(f.dlq, dlqEntry{Raw: append([]byte(nil), raw...), Reason: reason})
+	return uuid.NewString(), nil
+}
+
+func TestProcessor_TransientFailureSchedulesRetry(t *testing.T) {
+	ensureSchemaForWorker(t)
+	dag.ResetSchemaCache()
+	fs := newFakeStore()
+	fj := &fakeJoin{}
+	_, _, runID := setupLinearRun(t, fs, store.NodeSuccess, store.NodePending)
+	for _, nr := range fs.nodeRuns {
+		if nr.NodeID == "n1" {
+			nr.OutputJSON = []byte(`{"payload":"x"}`)
+		}
+	}
+	reg := exec.NewRegistry()
+	reg.Register("action.transform", &fakeExecutor{err: errors.New("transient — DB down")}) // plain error = transient
+	fp := &fakeProducer{}
+
+	p := worker.New(fs, reg, fj, fp, slogTestLogger(), worker.Config{MaxAttempts: 3})
+	d := deliveryFor(t, runID, "n2", 1)
+	status, err := p.Process(context.Background(), d)
+	if err != nil {
+		t.Fatalf("err: %v", err)
+	}
+	if status != store.NodeFailed {
+		t.Errorf("status: got %q, want failed", status)
+	}
+	// Should have enqueued attempt 2; DLQ should be empty.
+	if len(fp.enqueued) != 1 || fp.enqueued[0].Attempt != 2 {
+		t.Errorf("enqueued: got %+v, want [attempt=2]", fp.enqueued)
+	}
+	if len(fp.dlq) != 0 {
+		t.Errorf("DLQ should be empty on retryable transient: got %+v", fp.dlq)
+	}
+	// Join should NOT have been called yet (retry pending).
+	if len(fj.failures) != 0 {
+		t.Errorf("OnNodeFailure should not fire on retryable transient: got %+v", fj.failures)
+	}
+}
+
+func TestProcessor_PermanentFailureGoesToDLQ(t *testing.T) {
+	ensureSchemaForWorker(t)
+	dag.ResetSchemaCache()
+	fs := newFakeStore()
+	fj := &fakeJoin{}
+	_, _, runID := setupLinearRun(t, fs, store.NodeSuccess, store.NodePending)
+	for _, nr := range fs.nodeRuns {
+		if nr.NodeID == "n1" {
+			nr.OutputJSON = []byte(`{"payload":"x"}`)
+		}
+	}
+	reg := exec.NewRegistry()
+	reg.Register("action.transform", &fakeExecutor{err: exec.Permanentf("bad config")})
+	fp := &fakeProducer{}
+
+	p := worker.New(fs, reg, fj, fp, slogTestLogger(), worker.Config{MaxAttempts: 3})
+	d := deliveryFor(t, runID, "n2", 1)
+	status, _ := p.Process(context.Background(), d)
+	if status != store.NodeFailed {
+		t.Errorf("status: got %q", status)
+	}
+	if len(fp.enqueued) != 0 {
+		t.Errorf("permanent should NOT enqueue retry: got %+v", fp.enqueued)
+	}
+	if len(fp.dlq) != 1 {
+		t.Fatalf("DLQ: got %d, want 1", len(fp.dlq))
+	}
+	if !contains(fp.dlq[0].Reason, "permanent") {
+		t.Errorf("DLQ reason: got %q", fp.dlq[0].Reason)
+	}
+	if len(fj.failures) != 1 {
+		t.Errorf("OnNodeFailure should fire on permanent: got %+v", fj.failures)
+	}
+}
+
+func TestProcessor_MaxAttemptsReachedGoesToDLQ(t *testing.T) {
+	ensureSchemaForWorker(t)
+	dag.ResetSchemaCache()
+	fs := newFakeStore()
+	fj := &fakeJoin{}
+	_, _, runID := setupLinearRun(t, fs, store.NodeSuccess, store.NodePending)
+	for _, nr := range fs.nodeRuns {
+		if nr.NodeID == "n1" {
+			nr.OutputJSON = []byte(`{"payload":"x"}`)
+		}
+	}
+	reg := exec.NewRegistry()
+	reg.Register("action.transform", &fakeExecutor{err: errors.New("still flaky")})
+	fp := &fakeProducer{}
+
+	p := worker.New(fs, reg, fj, fp, slogTestLogger(), worker.Config{MaxAttempts: 3})
+	// Pretend this is attempt 3 (the worker would have run attempts 1+2 already).
+	// We need to add a node_run row at attempt=3 since the processor looks
+	// it up via GetNodeRun.
+	thirdID := uuid.New()
+	fs.nodeRuns[thirdID] = &store.NodeRun{
+		ID: thirdID, RunID: runID, NodeID: "n2", NodeType: "action.transform",
+		Status: store.NodePending, Attempt: 3,
+	}
+	d := deliveryFor(t, runID, "n2", 3)
+	status, _ := p.Process(context.Background(), d)
+	if status != store.NodeFailed {
+		t.Errorf("status: got %q", status)
+	}
+	if len(fp.enqueued) != 0 {
+		t.Errorf("max-attempts should NOT enqueue retry: got %+v", fp.enqueued)
+	}
+	if len(fp.dlq) != 1 {
+		t.Fatalf("DLQ: got %d, want 1", len(fp.dlq))
+	}
+	if !contains(fp.dlq[0].Reason, "max attempts") {
+		t.Errorf("DLQ reason: got %q", fp.dlq[0].Reason)
+	}
+	if len(fj.failures) != 1 {
+		t.Errorf("OnNodeFailure should fire on max-attempts: got %+v", fj.failures)
+	}
+}
+
+func TestProcessor_RetryWithNilProducerGoesToDLQ(t *testing.T) {
+	// Defensive: even though production always wires a producer, a
+	// nil-producer caller (e.g., a misconfigured test or a future
+	// scenario where the queue is intentionally absent) should still
+	// finalize the run gracefully instead of looping or panicking.
+	ensureSchemaForWorker(t)
+	dag.ResetSchemaCache()
+	fs := newFakeStore()
+	fj := &fakeJoin{}
+	_, _, runID := setupLinearRun(t, fs, store.NodeSuccess, store.NodePending)
+	for _, nr := range fs.nodeRuns {
+		if nr.NodeID == "n1" {
+			nr.OutputJSON = []byte(`{"payload":"x"}`)
+		}
+	}
+	reg := exec.NewRegistry()
+	reg.Register("action.transform", &fakeExecutor{err: errors.New("transient")})
+
+	p := worker.New(fs, reg, fj, nil, slogTestLogger(), worker.Config{MaxAttempts: 3})
+	d := deliveryFor(t, runID, "n2", 1)
+	status, _ := p.Process(context.Background(), d)
+	if status != store.NodeFailed {
+		t.Errorf("status: got %q", status)
+	}
+	if len(fj.failures) != 1 {
+		t.Errorf("OnNodeFailure should fire when no producer is wired: got %+v", fj.failures)
 	}
 }
 

@@ -38,6 +38,7 @@ type ProcessorStore interface {
 	GetNodeRun(ctx context.Context, runID uuid.UUID, nodeID string, attempt int) (*store.NodeRun, error)
 	UpdateNodeRun(ctx context.Context, id uuid.UUID, p store.UpdateNodeRunParams) error
 	FinishRun(ctx context.Context, runID uuid.UUID, status, errMsg string) error
+	InsertRetryNodeRun(ctx context.Context, runID uuid.UUID, nodeID, nodeType string, attempt int) (*store.NodeRun, error)
 }
 
 // JoinHook is the dispatcher subset the processor calls after a node
@@ -45,6 +46,15 @@ type ProcessorStore interface {
 type JoinHook interface {
 	OnNodeSuccess(ctx context.Context, dg *dag.Dag, runID uuid.UUID, completedNodeID string) error
 	OnNodeFailure(ctx context.Context, runID uuid.UUID, failedNodeID string, cause error) error
+}
+
+// RetryProducer is what the processor needs to (a) re-enqueue a
+// transient-failure job at attempt+1 and (b) write a permanent /
+// max-attempts failure to the dead-letter stream. *queue.Producer
+// satisfies it; tests pass a recorder fake.
+type RetryProducer interface {
+	Enqueue(ctx context.Context, j jobs.Job) (string, error)
+	EnqueueDLQ(ctx context.Context, raw []byte, reason string) (string, error)
 }
 
 // Processor turns a queue.Delivery into a persisted node_run.
@@ -55,9 +65,11 @@ type Processor struct {
 	store       ProcessorStore
 	registry    *exec.Registry
 	join        JoinHook
+	producer    RetryProducer
 	logger      *slog.Logger
 	nodeTimeout time.Duration
 	workerID    string
+	maxAttempts int
 
 	dagCache *dagCache
 	now      func() time.Time
@@ -73,15 +85,28 @@ type Config struct {
 	// records which worker (queue.Consumer ID) processed the attempt.
 	// Empty = don't stamp (leaves the column as-is via COALESCE in SQL).
 	WorkerID string
+	// MaxAttempts caps how many times a transient failure can re-enqueue
+	// the same (run_id, node_id) job before the worker DLQs and finalizes.
+	// Sprint 5 retries IMMEDIATELY on transient failure; exponential
+	// backoff arrives in Sprint 6. Default 3.
+	MaxAttempts int
 }
 
 // New constructs a Processor.
-func New(s ProcessorStore, r *exec.Registry, j JoinHook, logger *slog.Logger, cfg Config) *Processor {
+//
+// retryProducer may be nil when the processor is used purely in tests
+// that don't exercise the retry/DLQ path (Sprint-5 in-memory unit
+// tests can opt into a nil producer; the retry path falls back to
+// going straight to the failure-final state).
+func New(s ProcessorStore, r *exec.Registry, j JoinHook, retryProducer RetryProducer, logger *slog.Logger, cfg Config) *Processor {
 	if cfg.NodeTimeout <= 0 {
 		cfg.NodeTimeout = 60 * time.Second
 	}
 	if cfg.DagCacheSize <= 0 {
 		cfg.DagCacheSize = 32
+	}
+	if cfg.MaxAttempts <= 0 {
+		cfg.MaxAttempts = 3
 	}
 	if logger == nil {
 		logger = slog.Default()
@@ -90,9 +115,11 @@ func New(s ProcessorStore, r *exec.Registry, j JoinHook, logger *slog.Logger, cf
 		store:       s,
 		registry:    r,
 		join:        j,
+		producer:    retryProducer,
 		logger:      logger,
 		nodeTimeout: cfg.NodeTimeout,
 		workerID:    cfg.WorkerID,
+		maxAttempts: cfg.MaxAttempts,
 		dagCache:    newDagCache(cfg.DagCacheSize),
 		now:         time.Now,
 	}
@@ -242,9 +269,24 @@ func (p *Processor) fail(
 	return p.failPersistAndJoin(ctx, dg, j, nr, cause, nil, logger, d)
 }
 
-// failPersistAndJoin is the shared sad-path tail: persist the
-// terminal failed status (with optional input/output bytes), call
-// OnNodeFailure, ack.
+// failPersistAndJoin is the shared sad-path tail.
+//
+// Branches on (permanent? max attempts reached?):
+//
+//   - PermanentError, or attempt ≥ MaxAttempts, or no retry producer:
+//     persist the failed row, write the message to the DLQ stream
+//     (best-effort), call OnNodeFailure (marks remaining nodes skipped
+//     + finalizes run), ack.
+//
+//   - Transient + attempt < MaxAttempts: persist the failed row,
+//     INSERT a new pending node_run for attempt+1, re-enqueue with
+//     attempt+1 (Sprint 5 retries immediately; Sprint 6 introduces
+//     exponential backoff), ack.
+//
+//     The new pending row's INSERT is idempotent via the (run_id,
+//     node_id, attempt) unique constraint — a parallel reclaim that
+//     races to schedule the same retry gets ErrNotFound and the worker
+//     acks without duplicate-enqueue.
 func (p *Processor) failPersistAndJoin(
 	ctx context.Context, dg *dag.Dag, j jobs.Job, nr *store.NodeRun,
 	cause error, inputJSON []byte,
@@ -259,6 +301,8 @@ func (p *Processor) failPersistAndJoin(
 	if cause != nil {
 		errMsg = cause.Error()
 	}
+
+	// First: persist THIS attempt as failed.
 	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
 		Status:        store.NodeFailed,
 		InputJSON:     inputJSON,
@@ -270,10 +314,65 @@ func (p *Processor) failPersistAndJoin(
 		logger.Error("persist failure failed", "error", err.Error())
 		return "", err
 	}
+
+	permanent := cause != nil && exec.IsPermanent(cause)
+	maxedOut := j.Attempt >= p.maxAttempts
+	canRetry := !permanent && !maxedOut && p.producer != nil
+
+	if canRetry {
+		nextAttempt := j.Attempt + 1
+		newNR, irr := p.store.InsertRetryNodeRun(ctx, j.RunID, j.NodeID, nr.NodeType, nextAttempt)
+		switch {
+		case irr == nil:
+			// Successfully inserted the retry row → enqueue the new attempt.
+			if _, err := p.producer.Enqueue(ctx, jobs.New(j.RunID, j.NodeID, nextAttempt)); err != nil {
+				logger.Error("enqueue retry failed", "error", err.Error(), "attempt", nextAttempt)
+				// Couldn't enqueue → no way to make progress. Fall through to DLQ.
+				return p.dlqAndFinalize(ctx, dg, j, d, cause, "enqueue retry failed: "+err.Error(), logger)
+			}
+			logger.Info("transient failure: scheduled retry",
+				"attempt", j.Attempt, "next_attempt", nextAttempt, "row_id", newNR.ID.String())
+			return store.NodeFailed, p.ackOrErr(ctx, d, logger)
+		case errors.Is(irr, store.ErrNotFound):
+			// Another worker won the race. Ack and move on.
+			logger.Info("retry already scheduled by peer; acking", "attempt", j.Attempt)
+			return store.NodeFailed, p.ackOrErr(ctx, d, logger)
+		default:
+			logger.Error("insert retry row failed", "error", irr.Error())
+			// Fall through to DLQ.
+		}
+	}
+
+	// Permanent, or maxed out, or retry couldn't be scheduled → DLQ path.
+	reason := "permanent error"
+	switch {
+	case permanent:
+		reason = "permanent error: " + errMsg
+	case maxedOut:
+		reason = fmt.Sprintf("max attempts (%d) exceeded: %s", p.maxAttempts, errMsg)
+	}
+	return p.dlqAndFinalize(ctx, dg, j, d, cause, reason, logger)
+}
+
+// dlqAndFinalize writes the delivery's raw bytes to the DLQ stream
+// (best-effort), drives Dispatcher.OnNodeFailure (which marks remaining
+// nodes skipped + sets runs.status = failed), and acks the delivery.
+func (p *Processor) dlqAndFinalize(
+	ctx context.Context, _ *dag.Dag, j jobs.Job, d *queue.Delivery,
+	cause error, reason string, logger *slog.Logger,
+) (string, error) {
+	if p.producer != nil {
+		if _, err := p.producer.EnqueueDLQ(ctx, d.Raw, reason); err != nil {
+			// Don't block run finalization on DLQ failure — the failure
+			// is already persisted in node_runs.
+			logger.Error("DLQ enqueue failed (continuing)", "error", err.Error())
+		}
+	}
 	if err := p.join.OnNodeFailure(ctx, j.RunID, j.NodeID, cause); err != nil {
 		logger.Error("OnNodeFailure failed", "error", err.Error())
 		return store.NodeFailed, err
 	}
+	logger.Info("node terminally failed", "reason", reason)
 	return store.NodeFailed, p.ackOrErr(ctx, d, logger)
 }
 

@@ -20,6 +20,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -128,8 +129,9 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 
 	prod := queue.NewProducer(rdb)
 	disp := runner.NewDispatcher(s, runner.QueueProducerAdapter{P: prod}, rdb)
-	proc := worker.New(s, reg, disp, logger, worker.Config{
-		WorkerID: cfg.ConsumerID, // stamps node_runs.worker_id on every update
+	proc := worker.New(s, reg, disp, prod, logger, worker.Config{
+		WorkerID:    cfg.ConsumerID, // stamps node_runs.worker_id on every update
+		MaxAttempts: maxAttemptsFromEnv(),
 	})
 
 	// Cancellable context drives all goroutines.
@@ -299,4 +301,20 @@ func newLogger(w io.Writer) *slog.Logger {
 		return slog.New(slog.NewJSONHandler(w, nil))
 	}
 	return slog.New(slog.NewTextHandler(w, nil))
+}
+
+// EnvMaxAttempts caps how many times a transient failure can re-enqueue
+// the same (run_id, node_id) job before the worker DLQs. Default 3.
+const EnvMaxAttempts = "JOB_MAX_ATTEMPTS"
+
+func maxAttemptsFromEnv() int {
+	raw := os.Getenv(EnvMaxAttempts)
+	if raw == "" {
+		return 3
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return 3
+	}
+	return n
 }

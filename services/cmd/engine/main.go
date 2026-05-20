@@ -1,10 +1,7 @@
 // Engine — Helmsman workflow execution binary.
 //
-// Sprint 4 ships only the `version` subcommand. `engine run <workflowID>` is
-// added in story S04-09 once the DAG parser (S04-02), executor interface
-// (S04-05), and built-in executors (S04-06) are in place. The CLI dispatch
-// scaffolding here is sized for those additions: each subcommand is one
-// switch arm + one function.
+// CLI dispatch: each subcommand is one switch arm + one function.
+// Sprint 5 adds `dlq inspect` for read-only DLQ inspection.
 package main
 
 import (
@@ -21,10 +18,12 @@ Usage:
   engine <subcommand> [args...]
 
 Subcommands:
-  run <workflowID>  Execute a workflow end-to-end against Postgres.
-                    Flags: --version N --trigger manual|webhook|schedule --input <json|@file>
-  version           Print build version, commit, and date.
-  help              Show this message.
+  run <workflowID>      Execute a workflow end-to-end against Postgres.
+                        Flags: --version N --trigger manual|webhook|schedule --input <json|@file>
+  dlq inspect           List recent dead-letter entries (Sprint 5+).
+                        Flags: --limit N
+  version               Print build version, commit, and date.
+  help                  Show this message.
 `
 
 func main() {
@@ -49,6 +48,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "run":
 		return runCmd(args[1:], stdout, stderr)
+	case "dlq":
+		return dlqCmd(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "engine: unknown subcommand %q\n\n", args[0])
 		fmt.Fprint(stderr, usageText)
