@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/helmsman/engine/internal/dag"
+	"github.com/helmsman/helmsman/internal/dag"
 )
 
 // schemaTestPath points the loader at the repo-checked-in artifact when

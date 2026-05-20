@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/helmsman/engine/internal/dag"
+	"github.com/helmsman/helmsman/internal/dag"
 )
 
 // TestRegistry_InSyncWithSharedTypes asserts the Go registry of known

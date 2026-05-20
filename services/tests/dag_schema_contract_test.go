@@ -15,7 +15,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/helmsman/engine/internal/dag"
+	"github.com/helmsman/helmsman/internal/dag"
 )
 
 func schemaArtifactPath(t *testing.T) string {

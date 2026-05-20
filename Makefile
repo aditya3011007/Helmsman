@@ -6,8 +6,12 @@
 SHELL := /bin/bash
 .DEFAULT_GOAL := help
 
-SERVICES := frontend gateway engine worker ai-service
 COMPOSE  := docker compose
+
+# Per ADR-013 (Sprint 5) the engine + worker share a single Go module at
+# services/. Other services keep their own per-service Makefile. The
+# fan-out iterates over Makefile paths rather than sub-directory names.
+SERVICE_MAKEFILES := services/frontend services/gateway services services/ai-service
 
 # ───────── Help ─────────
 .PHONY: help
@@ -76,15 +80,15 @@ gap-check: ## Scan for empty files, placeholders, TODOs in committed code
 	@bash scripts/gap-check.sh
 
 # ───────── Internal: per-service fan-out ─────────
-# Invokes `make $(TARGET)` inside every service that has a Makefile.
+# Invokes `make $(TARGET)` inside every Makefile listed in SERVICE_MAKEFILES.
 .PHONY: _per-service-target
 _per-service-target:
 	@found=0; \
-	for s in $(SERVICES); do \
-		if [ -f services/$$s/Makefile ]; then \
+	for s in $(SERVICE_MAKEFILES); do \
+		if [ -f $$s/Makefile ]; then \
 			found=1; \
-			echo "──── services/$$s :: $(TARGET) ────"; \
-			$(MAKE) -C services/$$s $(TARGET) || exit $$?; \
+			echo "──── $$s :: $(TARGET) ────"; \
+			$(MAKE) -C $$s $(TARGET) || exit $$?; \
 		fi; \
 	done; \
 	if [ $$found -eq 0 ]; then \

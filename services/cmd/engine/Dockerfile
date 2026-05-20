@@ -1,23 +1,25 @@
 # Helmsman engine — multi-stage Dockerfile.
 #
-# Build context is repo root (set in docker-compose.yml) so future Sprint 4
-# stories can wire the engine to read packages/shared-types/dist/dag-schema.json
-# without juggling parent-of-context paths.
+# Build context is repo root (set in docker-compose.yml) so the engine can
+# read packages/shared-types/dist/dag-schema.json without juggling
+# parent-of-context paths. Per the Sprint-5 monorepo layout (ADR-013) the
+# Go module rooted at services/ spans every binary under cmd/.
 
 # ───── Build stage ───────────────────────────────────────────────────────────
 FROM golang:1.25-alpine AS build
 
 RUN apk add --no-cache git make ca-certificates
 
-WORKDIR /src/services/engine
+WORKDIR /src/services
 
-# Copy go.mod first so dependency layers cache independently.
-COPY services/engine/go.mod ./
-COPY services/engine/go.sum* ./
+# Copy module manifest first so dependency layers cache independently.
+COPY services/go.mod services/go.sum* ./
 RUN go mod download
 
-# Engine sources.
-COPY services/engine/. ./
+# Engine + shared internal/ + tests/. The .dockerignore beside this file
+# excludes the other services (gateway/frontend/ai-service) and the worker
+# (which builds via its own Dockerfile) from the build context.
+COPY services/. ./
 
 ARG VERSION=dev
 ARG GIT_SHA=unknown
@@ -25,9 +27,9 @@ ARG BUILD_DATE=unknown
 
 RUN CGO_ENABLED=0 GOOS=linux go build \
     -ldflags "-s -w \
-      -X github.com/helmsman/engine/internal/version.Version=${VERSION} \
-      -X github.com/helmsman/engine/internal/version.Commit=${GIT_SHA} \
-      -X github.com/helmsman/engine/internal/version.BuildDate=${BUILD_DATE}" \
+      -X github.com/helmsman/helmsman/internal/version.Version=${VERSION} \
+      -X github.com/helmsman/helmsman/internal/version.Commit=${GIT_SHA} \
+      -X github.com/helmsman/helmsman/internal/version.BuildDate=${BUILD_DATE}" \
     -o /out/engine ./cmd/engine
 
 # ───── Runtime stage ─────────────────────────────────────────────────────────

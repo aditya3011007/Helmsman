@@ -1,5 +1,5 @@
 # BuildKit picks up this file in preference to the repo-root .dockerignore
-# when building services/engine/Dockerfile.
+# when building services/cmd/engine/Dockerfile.
 # Paths are relative to the build context (repo root).
 
 # VCS / local
@@ -27,23 +27,24 @@
 **/.ruff_cache
 **/*.tsbuildinfo
 **/.eslintcache
-services/engine/bin
-services/engine/coverage.out
+services/bin
+services/coverage.out
 
 # Un-exclude the one artifact the engine runtime image needs to bake in.
 # Must come AFTER `**/dist` above to override it.
 !packages/shared-types/dist
 !packages/shared-types/dist/dag-schema.json
 
-# Other services don't belong in the engine image
+# Other services don't belong in the engine image. The Go monorepo lives at
+# services/ — exclude the non-Go service directories and the worker's
+# operational artifacts (the worker binary builds via its own Dockerfile;
+# the engine image doesn't need cmd/worker/ at build time).
 services/gateway
-services/worker
 services/ai-service
 services/frontend
+services/cmd/worker
 
-# The engine runtime image bakes in packages/shared-types/dist/dag-schema.json
-# at /opt/shared-types/dist/dag-schema.json (see Dockerfile). Everything else
-# under packages/ stays excluded.
+# Everything else under packages/ stays excluded.
 packages/shared-types/src
 packages/shared-types/tests
 packages/shared-types/scripts

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/helmsman/engine/internal/exec"
+	"github.com/helmsman/helmsman/internal/exec"
 )
 
 // ─── TriggerManual ───────────────────────────────────────────────────────────

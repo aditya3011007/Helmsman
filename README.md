@@ -114,8 +114,11 @@ helmsman/
 ├── services/
 │   ├── frontend/         # Next.js (Sprint 9+)
 │   ├── gateway/          # Express + Socket.io (Sprint 2+)
-│   ├── engine/           # Go: DAG + scheduler + dispatcher (Sprint 4+)
-│   ├── worker/           # Go: node executors (Sprint 5+)
+│   ├── go.mod            # Go monorepo (ADR-013, Sprint 5): one module
+│   ├── cmd/              #   spanning the engine + worker binaries.
+│   │   ├── engine/       #   Go: DAG dispatcher + CLI (Sprint 4+).
+│   │   └── worker/       #   Go: Redis-Streams consumer + executor (Sprint 5+).
+│   ├── internal/         #   Shared: dag / exec / store / runner / queue / jobs.
 │   └── ai-service/       # Python FastAPI (Sprint 8+)
 ├── packages/
 │   └── shared-types/     # DAG JSON schema (TS + Go + Py kept in sync) (Sprint 3+)

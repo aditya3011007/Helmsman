@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/helmsman/engine/internal/exec"
+	"github.com/helmsman/helmsman/internal/exec"
 )
 
 // Mirrors packages/shared-types/tests/templating.test.ts so the two

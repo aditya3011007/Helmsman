@@ -27,10 +27,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/helmsman/engine/internal/dag"
-	"github.com/helmsman/engine/internal/exec"
-	"github.com/helmsman/engine/internal/runner"
-	"github.com/helmsman/engine/internal/store"
+	"github.com/helmsman/helmsman/internal/dag"
+	"github.com/helmsman/helmsman/internal/exec"
+	"github.com/helmsman/helmsman/internal/runner"
+	"github.com/helmsman/helmsman/internal/store"
 )
 
 const e2eDSN = "postgresql://helmsman:helmsman_dev_only_change_me@localhost:5433/helmsman"

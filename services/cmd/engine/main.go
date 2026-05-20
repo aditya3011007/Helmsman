@@ -12,7 +12,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/helmsman/engine/internal/version"
+	"github.com/helmsman/helmsman/internal/version"
 )
 
 const usageText = `engine — Helmsman workflow execution binary.

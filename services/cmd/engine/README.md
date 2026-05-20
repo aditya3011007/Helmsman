@@ -26,11 +26,23 @@ Run <uuid> finished: success in 651ms
 
 ## Layout
 
+Per ADR-013 (Sprint 5) the engine + worker share a single Go module rooted
+at `services/`. The engine binary's source + operational artifacts live
+under `services/cmd/engine/`; shared code lives under `services/internal/`.
+
 ```
-services/engine/
-├── cmd/engine/        # CLI: subcommands dispatched from main.go.
-│   ├── main.go        # version / help / run
-│   └── run.go         # `engine run <workflowID>` wiring
+services/                          # Go module: github.com/helmsman/helmsman
+├── go.mod / go.sum
+├── Makefile                       # build-engine / lint / typecheck / test / coverage
+├── .golangci.yml                  # one lint config for every Go binary
+├── cmd/
+│   └── engine/                    # this binary
+│       ├── main.go                # version / help / run dispatch
+│       ├── run.go                 # `engine run <workflowID>` wiring
+│       ├── *_test.go
+│       ├── Dockerfile
+│       ├── Dockerfile.dockerignore
+│       └── README.md              # this file
 ├── internal/
 │   ├── dag/           # DAG types, JSON Schema loader, validator, topo
 │   │   ├── dag.go     #   Dag / Node / Edge / Position
@@ -48,7 +60,7 @@ services/engine/
 │   │   ├── actiontransform.go
 │   │   └── builtins.go     # RegisterBuiltins(*Registry, triggerPayload)
 │   ├── runner/        # Orchestrates dag + exec + store
-│   │   └── runner.go  # Sequential walker over topo levels
+│   │   └── runner.go  # Sequential walker over topo levels (Sprint 5 dispatcher lands beside this)
 │   ├── store/         # Postgres access (database/sql + pgx/v5/stdlib)
 │   │   ├── postgres.go
 │   │   ├── types.go

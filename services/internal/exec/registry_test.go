@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/helmsman/engine/internal/exec"
+	"github.com/helmsman/helmsman/internal/exec"
 )
 
 // fakeExecutor is a no-op stand-in for tests so registry behavior can be

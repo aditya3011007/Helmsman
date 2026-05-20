@@ -12,10 +12,10 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/helmsman/engine/internal/dag"
-	"github.com/helmsman/engine/internal/exec"
-	"github.com/helmsman/engine/internal/runner"
-	"github.com/helmsman/engine/internal/store"
+	"github.com/helmsman/helmsman/internal/dag"
+	"github.com/helmsman/helmsman/internal/exec"
+	"github.com/helmsman/helmsman/internal/runner"
+	"github.com/helmsman/helmsman/internal/store"
 )
 
 // Exit codes for the `run` subcommand.

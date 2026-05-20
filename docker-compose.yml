@@ -213,7 +213,7 @@ services:
       # Repo root as the build context so the engine binary can later
       # bake in (or read alongside) packages/shared-types/dist artifacts.
       context: ./
-      dockerfile: services/engine/Dockerfile
+      dockerfile: services/cmd/engine/Dockerfile
     image: helmsman/engine:dev
     container_name: helmsman-engine
     environment:

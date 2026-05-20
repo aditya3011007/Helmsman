@@ -1,4 +1,4 @@
-module github.com/helmsman/engine
+module github.com/helmsman/helmsman
 
 go 1.25.0
 

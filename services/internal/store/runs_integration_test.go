@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/helmsman/engine/internal/store"
+	"github.com/helmsman/helmsman/internal/store"
 )
 
 // Default DSN for local dev (Sprint-1 docker-compose maps host 5433 →

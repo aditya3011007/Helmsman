@@ -48,8 +48,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       gateway:    ${{ steps.filter.outputs.gateway }}
-      engine:     ${{ steps.filter.outputs.engine }}
-      worker:     ${{ steps.filter.outputs.worker }}
+      go:         ${{ steps.filter.outputs.go }}
       ai-service: ${{ steps.filter.outputs.ai-service }}
       frontend:   ${{ steps.filter.outputs.frontend }}
       shared:     ${{ steps.filter.outputs.shared }}
@@ -58,13 +57,21 @@ jobs:
       - uses: dorny/paths-filter@v3
         id: filter
         with:
+          # Per ADR-013 the engine + worker share a single Go module rooted
+          # at services/. The `go` filter fires on any change inside it
+          # (excluding the non-Go sibling directories) so engine + worker
+          # tests run together — they share internal/.
           filters: |
             gateway:
               - 'services/gateway/**'
-            engine:
-              - 'services/engine/**'
-            worker:
-              - 'services/worker/**'
+            go:
+              - 'services/go.mod'
+              - 'services/go.sum'
+              - 'services/Makefile'
+              - 'services/.golangci.yml'
+              - 'services/cmd/**'
+              - 'services/internal/**'
+              - 'services/tests/**'
             ai-service:
               - 'services/ai-service/**'
             frontend:
@@ -87,20 +94,20 @@ jobs:
           if [ -f package.json ]; then npm ci; fi
           make lint typecheck test-unit
 
-  engine:
-    name: engine (go)
+  go:
+    name: go monorepo (engine + worker)
     needs: changes
-    if: needs.changes.outputs.engine == 'true' || needs.changes.outputs.shared == 'true'
+    if: needs.changes.outputs.go == 'true' || needs.changes.outputs.shared == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25'
-          cache-dependency-path: services/engine/go.sum
-      # The engine's cross-language schema contract test (S04-02) loads
+          cache-dependency-path: services/go.sum
+      # The Go cross-language schema contract test loads
       # packages/shared-types/dist/dag-schema.json. Build the artifact
-      # before running engine tests so a fresh CI runner has it on disk.
+      # before running Go tests so a fresh CI runner has it on disk.
       - uses: actions/setup-node@v4
         with: { node-version: '20', cache: 'npm' }
       - name: build shared-types artifact
@@ -109,23 +116,10 @@ jobs:
           npm run build:shared-types
       - name: install golangci-lint
         uses: golangci/golangci-lint-action@v6
-        with: { version: v1.62.0, working-directory: services/engine, args: --timeout=3m }
+        with: { version: v1.62.0, working-directory: services, args: --timeout=3m }
       - name: typecheck + test
-        working-directory: services/engine
+        working-directory: services
         run: make typecheck test-unit
-
-  worker:
-    name: worker (go)
-    needs: changes
-    if: needs.changes.outputs.worker == 'true' || needs.changes.outputs.shared == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with: { go-version: '1.25', cache-dependency-path: 'services/worker/go.sum' }
-      - name: quality gates
-        working-directory: services/worker
-        run: make lint typecheck test-unit
 
   ai-service:
     name: ai-service (python)
