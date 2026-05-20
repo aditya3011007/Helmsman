@@ -7,20 +7,24 @@ the dispatcher's join semantics. Multiple workers run concurrently as
 peers behind the same consumer group — `docker compose` runs three
 replicas by default (S05-06).
 
-## Status
+## Status — Sprint 5 ✅
 
-**Sprint 5 in progress.** S05-04 ships the binary's operational shell:
-flag parsing, Postgres + Redis connection, idempotent consumer-group
-bootstrap, and clean SIGINT/SIGTERM shutdown. The actual consumer loop
-(`Processor.Process`) lands in S05-05.
+Pulls from `helmsman:jobs` (consumer group `helmsman:workers`), executes
+nodes via the shared `exec.Registry`, persists results, drives the
+dispatcher's join semantics (`OnNodeSuccess` / `OnNodeFailure`),
+re-enqueues transient failures up to `JOB_MAX_ATTEMPTS` (default 3),
+and DLQs permanent + max-attempts failures.
 
 ```bash
 $ DATABASE_URL='postgresql://...' \
   REDIS_URL='redis://localhost:6380/0' \
-  ./bin/worker --consumer-id worker-1
-time=... level=INFO msg="worker ready" consumer_id=worker-1 stream=helmsman:jobs group=helmsman:workers
+  ./bin/worker --consumer-id worker-1 --concurrency 4
+time=... level=INFO msg="health server listening" addr=:8090 role=health
+time=... level=INFO msg="worker ready" consumer_id=worker-1 concurrency=4 \
+   stream=helmsman:jobs group=helmsman:workers
 ^C
-time=... level=INFO msg="worker shutting down"
+time=... level=INFO msg="worker shutting down — draining in-flight jobs"
+time=... level=INFO msg="worker stopped"
 ```
 
 ## Layout
@@ -57,24 +61,33 @@ services/                          # Go module: github.com/helmsman/helmsman
 | `REDIS_URL`               | Redis DSN. Required.                                       | _unset_  |
 | `WORKER_CONSUMER_ID`      | Fallback consumer id when `--consumer-id` is empty.        | hostname |
 | `JOB_RECLAIM_AFTER_MS`    | XAUTOCLAIM idle threshold for PEL recovery (ADR-014).      | `60000`  |
+| `JOB_MAX_ATTEMPTS`        | Retries-per-(run,node) cap before DLQ (ADR-016).           | `3`      |
+| `WORKER_HEALTH_ADDR`      | `/health` listen address (docker compose healthcheck).     | `:8090`  |
 | `ENGINE_LOG_FORMAT`       | `json` → slog JSON handler; anything else → text.          | `text`   |
 
 ## Build & run
 
 ```bash
-make build-worker         # → services/bin/worker (per-module Makefile target lands in S05-04)
-./bin/worker --help
-make test-unit            # go test ./...
+make -C services build-worker   # → services/bin/worker
+./services/bin/worker --help
+make -C services test-unit
 ```
 
 ## Docker
 
+The worker is a long-running service in `docker-compose.yml` — three
+replicas by default (override with `WORKER_REPLICAS` env or
+`--scale worker=N`):
+
 ```bash
-docker compose --profile workers build worker
-docker compose --profile workers run --rm worker --help
+docker compose up -d                  # boots 3 worker replicas + the rest of the stack
+docker compose ps                     # helmsman-worker-1 / -2 / -3 visible
+docker compose logs -f worker         # tail logs across replicas
+docker compose up -d --scale worker=5 # scale to 5 at runtime
 ```
 
-(Replica count + always-on service stanza land in S05-06.)
+Healthcheck targets the embedded `/health` endpoint (Postgres + Redis
+ping); compose marks the container healthy / unhealthy accordingly.
 
 ## How it relates to the engine
 
