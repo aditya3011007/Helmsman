@@ -179,17 +179,28 @@ func NewConsumer(rdb *redis.Client, opts ConsumerOpts) (*Consumer, error) {
 // either Ack (success / permanently-failed-and-DLQ'd) or leave it for
 // future reclaim (transient — re-attempt later).
 type Delivery struct {
-	MsgID  string
-	Job    jobs.Job
-	Raw    []byte // for DLQ
-	rdb    *redis.Client
-	stream string
-	group  string
+	MsgID string
+	Job   jobs.Job
+	Raw   []byte // for DLQ
+	ack   func(context.Context) error
 }
 
 // Ack removes this delivery from the consumer group's pending list.
 func (d *Delivery) Ack(ctx context.Context) error {
-	return d.rdb.XAck(ctx, d.stream, d.group, d.MsgID).Err()
+	if d.ack == nil {
+		return nil
+	}
+	return d.ack(ctx)
+}
+
+// NewDeliveryForTest builds a Delivery with a caller-supplied ack
+// callback. Lets the worker package's processor tests (and any future
+// test that wants to drive Process without a real Redis) construct
+// deliveries that record acks instead of issuing XACK.
+//
+// Production callers should use Consumer.Next + Consumer.Reclaim.
+func NewDeliveryForTest(msgID string, job jobs.Job, raw []byte, ack func(context.Context) error) *Delivery {
+	return &Delivery{MsgID: msgID, Job: job, Raw: raw, ack: ack}
 }
 
 // Next blocks until a message is available (or BlockMs elapses) and
@@ -281,12 +292,13 @@ func decodeDelivery(rdb *redis.Client, m redis.XMessage) (*Delivery, error) {
 	if err != nil && !errors.Is(err, jobs.ErrUnknownVersion) {
 		return nil, fmt.Errorf("queue: decode message %s: %w", m.ID, err)
 	}
+	msgID := m.ID
 	return &Delivery{
-		MsgID:  m.ID,
-		Job:    j,
-		Raw:    raw,
-		rdb:    rdb,
-		stream: StreamJobs,
-		group:  GroupWorkers,
+		MsgID: msgID,
+		Job:   j,
+		Raw:   raw,
+		ack: func(ctx context.Context) error {
+			return rdb.XAck(ctx, StreamJobs, GroupWorkers, msgID).Err()
+		},
 	}, nil
 }

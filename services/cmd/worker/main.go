@@ -21,12 +21,16 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/helmsman/helmsman/internal/exec"
 	"github.com/helmsman/helmsman/internal/queue"
+	"github.com/helmsman/helmsman/internal/runner"
 	"github.com/helmsman/helmsman/internal/store"
 	"github.com/helmsman/helmsman/internal/version"
+	"github.com/helmsman/helmsman/internal/worker"
 )
 
 const usageText = `worker — Helmsman job-processing daemon.
@@ -81,15 +85,16 @@ func main() {
 // run is the testable entry point. Returns the process exit code so
 // tests can drive it without spawning a subprocess.
 //
-// Sprint 5 wiring:
+// Wiring:
 //   1. Open Postgres + Redis (operational errors → exit 2).
 //   2. queue.EnsureGroup (idempotent across N concurrent worker starts).
-//   3. Construct queue.Consumer with the supplied ID + defaults.
-//   4. Log "ready" + the consumer ID.
-//   5. Block on SIGINT/SIGTERM.
-//   6. On signal: log shutdown, close both connections, return.
-//
-// S05-05 wraps step 5 with the actual consumer loop.
+//   3. Construct Dispatcher (worker drives OnNodeSuccess/OnNodeFailure
+//      after every node completes) + Registry (action.* / trigger.manual /
+//      ai.* in later sprints) + Processor.
+//   4. Spawn N goroutines, each with its own Consumer.Next loop.
+//   5. Spawn 1 goroutine running Consumer.Reclaim every 30s (PEL recovery).
+//   6. Block on SIGINT/SIGTERM.
+//   7. On signal: cancel context → goroutines drain → wait + close.
 func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 	logger = logger.With("consumer_id", cfg.ConsumerID, "concurrency", cfg.Concurrency)
 
@@ -114,14 +119,45 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 		return exitOperational
 	}
 
-	cons, err := queue.NewConsumer(rdb, queue.ConsumerOpts{ConsumerID: cfg.ConsumerID})
-	if err != nil {
-		logger.Error("new consumer failed", "error", err.Error())
-		return exitOperational
+	// Per-worker registry with built-in executors. Sprint 8 adds the
+	// ai.* executors; Sprint 11 adds action.template. The trigger.manual
+	// payload is nil here — payload pass-through arrives with Sprint 7
+	// (webhook trigger + runs.trigger_payload jsonb column).
+	reg := exec.NewRegistry()
+	exec.RegisterBuiltins(reg, nil)
+
+	prod := queue.NewProducer(rdb)
+	disp := runner.NewDispatcher(s, runner.QueueProducerAdapter{P: prod}, rdb)
+	proc := worker.New(s, reg, disp, logger, worker.Config{})
+
+	// Cancellable context drives all goroutines.
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	var wg sync.WaitGroup
+
+	// Spawn N consumer goroutines, one per concurrency unit.
+	for i := 0; i < cfg.Concurrency; i++ {
+		consumerID := fmt.Sprintf("%s-%d", cfg.ConsumerID, i)
+		cons, err := queue.NewConsumer(rdb, queue.ConsumerOpts{ConsumerID: consumerID})
+		if err != nil {
+			logger.Error("new consumer failed", "error", err.Error(), "consumer", consumerID)
+			cancel()
+			return exitOperational
+		}
+		wg.Add(1)
+		go consumerLoop(runCtx, &wg, cons, proc, logger.With("consumer", consumerID))
 	}
-	// Use it so future-test of unused-var lint stays clean. The S05-05
-	// processor loop is the real reader.
-	_ = cons
+
+	// One reclaim ticker per process — periodically pull crashed-peer
+	// PEL entries via XAUTOCLAIM and feed them to the same processor.
+	reclaimer, err := queue.NewConsumer(rdb, queue.ConsumerOpts{
+		ConsumerID: cfg.ConsumerID + "-reclaim",
+	})
+	if err == nil {
+		wg.Add(1)
+		go reclaimLoop(runCtx, &wg, reclaimer, proc, logger.With("role", "reclaim"))
+	}
 
 	logger.Info("worker ready",
 		"version", version.Version,
@@ -135,8 +171,80 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 	defer stop()
 	<-sigCtx.Done()
 
-	logger.Info("worker shutting down")
+	logger.Info("worker shutting down — draining in-flight jobs")
+	cancel()  // tell goroutines to stop pulling new work
+	wg.Wait() // wait for in-flight jobs to finish processing
+	logger.Info("worker stopped")
 	return exitOK
+}
+
+// consumerLoop pulls one delivery at a time and processes it. Returns
+// when ctx is cancelled. Process errors are logged + the loop continues
+// (the message stays in PEL for reclaim).
+func consumerLoop(
+	ctx context.Context, wg *sync.WaitGroup,
+	cons *queue.Consumer, proc *worker.Processor, logger *slog.Logger,
+) {
+	defer wg.Done()
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		d, err := cons.Next(ctx)
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			logger.Error("consumer next failed", "error", err.Error())
+			time.Sleep(500 * time.Millisecond)
+			continue
+		}
+		if d == nil {
+			// Idle timeout — loop back.
+			continue
+		}
+		if _, perr := proc.Process(ctx, d); perr != nil {
+			logger.Error("process failed (message stays in PEL for reclaim)",
+				"error", perr.Error(),
+				"msg_id", d.MsgID,
+				"run_id", d.Job.RunID.String(),
+				"node_id", d.Job.NodeID,
+			)
+		}
+	}
+}
+
+// reclaimLoop runs XAUTOCLAIM every 30s to recover messages whose
+// owners crashed. Recovered deliveries flow through the same processor.
+func reclaimLoop(
+	ctx context.Context, wg *sync.WaitGroup,
+	cons *queue.Consumer, proc *worker.Processor, logger *slog.Logger,
+) {
+	defer wg.Done()
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			deliveries, err := cons.Reclaim(ctx)
+			if err != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				logger.Error("reclaim failed", "error", err.Error())
+				continue
+			}
+			for _, d := range deliveries {
+				logger.Info("reclaiming idle PEL entry",
+					"msg_id", d.MsgID, "node_id", d.Job.NodeID)
+				if _, perr := proc.Process(ctx, d); perr != nil {
+					logger.Error("reclaimed process failed", "error", perr.Error())
+				}
+			}
+		}
+	}
 }
 
 // parseFlags is the testable shell. Returns Config + flag-parse error.

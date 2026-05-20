@@ -1,0 +1,447 @@
+// Package worker contains the Processor that turns a queue.Delivery
+// into a persisted node_run + dispatcher callback. The cmd/worker
+// binary wires N Processors behind one queue.Consumer; each one
+// processes a single delivery end-to-end (idempotency check → load DAG
+// → resolve templates → execute → persist → on-success/on-failure →
+// ack).
+//
+// Concurrency: Processors are designed to be invoked from multiple
+// goroutines per worker process. Caches inside the Processor use
+// sync.Mutex to stay race-free.
+package worker
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"sync"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/helmsman/helmsman/internal/dag"
+	"github.com/helmsman/helmsman/internal/exec"
+	"github.com/helmsman/helmsman/internal/jobs"
+	"github.com/helmsman/helmsman/internal/queue"
+	"github.com/helmsman/helmsman/internal/runner"
+	"github.com/helmsman/helmsman/internal/store"
+)
+
+// ProcessorStore is the storage surface the Processor uses. *store.Store
+// satisfies it; tests pass fakes.
+type ProcessorStore interface {
+	LoadRun(ctx context.Context, runID uuid.UUID) (*store.Run, error)
+	LoadWorkflowVersion(ctx context.Context, workflowID uuid.UUID, version int) (*store.WorkflowVersion, error)
+	LoadNodeRuns(ctx context.Context, runID uuid.UUID) ([]*store.NodeRun, error)
+	GetNodeRun(ctx context.Context, runID uuid.UUID, nodeID string, attempt int) (*store.NodeRun, error)
+	UpdateNodeRun(ctx context.Context, id uuid.UUID, p store.UpdateNodeRunParams) error
+	FinishRun(ctx context.Context, runID uuid.UUID, status, errMsg string) error
+}
+
+// JoinHook is the dispatcher subset the processor calls after a node
+// reaches a terminal status. *runner.Dispatcher satisfies it.
+type JoinHook interface {
+	OnNodeSuccess(ctx context.Context, dg *dag.Dag, runID uuid.UUID, completedNodeID string) error
+	OnNodeFailure(ctx context.Context, runID uuid.UUID, failedNodeID string, cause error) error
+}
+
+// Processor turns a queue.Delivery into a persisted node_run.
+//
+// One Processor per worker goroutine; carries its own per-workflow
+// DAG cache so a hot workflow parses only once per goroutine.
+type Processor struct {
+	store      ProcessorStore
+	registry   *exec.Registry
+	join       JoinHook
+	logger     *slog.Logger
+	nodeTimeout time.Duration
+
+	dagCache   *dagCache
+	now        func() time.Time
+}
+
+// Config tunes processor behavior. Zero values give safe defaults.
+type Config struct {
+	// NodeTimeout caps each executor invocation. Default 60s.
+	NodeTimeout time.Duration
+	// DagCacheSize caps the in-memory parsed-DAG cache. Default 32.
+	DagCacheSize int
+}
+
+// New constructs a Processor.
+func New(s ProcessorStore, r *exec.Registry, j JoinHook, logger *slog.Logger, cfg Config) *Processor {
+	if cfg.NodeTimeout <= 0 {
+		cfg.NodeTimeout = 60 * time.Second
+	}
+	if cfg.DagCacheSize <= 0 {
+		cfg.DagCacheSize = 32
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &Processor{
+		store:       s,
+		registry:    r,
+		join:        j,
+		logger:      logger,
+		nodeTimeout: cfg.NodeTimeout,
+		dagCache:    newDagCache(cfg.DagCacheSize),
+		now:         time.Now,
+	}
+}
+
+// Process processes one delivery end-to-end and acks it.
+//
+// Returns the per-node status that was persisted (for logging /
+// metrics) and a non-nil error only for OPERATIONAL failures (Postgres
+// outage mid-process). Executor errors are NOT returned as Go errors —
+// they're persisted to the node_run + reflected in the JoinHook and
+// the delivery is acked normally.
+func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, error) {
+	startedAt := p.now()
+	j := d.Job
+	logger := p.logger.With(
+		"run_id", j.RunID.String(),
+		"node_id", j.NodeID,
+		"attempt", j.Attempt,
+		"msg_id", d.MsgID,
+	)
+	logger.Info("processing job")
+
+	// Unknown-version sentinel from queue.decodeDelivery — DLQ + ack
+	// instead of crashing. Sprint 5 keeps this minimal; S05-07 wires
+	// the real DLQ producer.
+	if j.RunID == uuid.Nil || j.NodeID == "" {
+		logger.Warn("malformed job; acking without processing")
+		return "", p.ackOrErr(ctx, d, logger)
+	}
+
+	// Look up the specific node_run row.
+	nr, err := p.store.GetNodeRun(ctx, j.RunID, j.NodeID, j.Attempt)
+	if err != nil {
+		logger.Error("get node_run failed", "error", err.Error())
+		// Don't ack — leave the message in PEL for reclaim. The actual
+		// node may exist; this might be a transient Postgres blip.
+		return "", err
+	}
+
+	// Idempotency: terminal → ack + no-op.
+	if isTerminal(nr.Status) {
+		logger.Info("node_run already terminal; ack no-op", "status", nr.Status)
+		return nr.Status, p.ackOrErr(ctx, d, logger)
+	}
+
+	// Load run + workflow version + DAG.
+	run, err := p.store.LoadRun(ctx, j.RunID)
+	if err != nil {
+		logger.Error("load run failed", "error", err.Error())
+		return "", err
+	}
+	dg, err := p.loadDag(ctx, run.WorkflowID, run.VersionID)
+	if err != nil {
+		logger.Error("load dag failed", "error", err.Error())
+		return "", err
+	}
+	node := findNode(dg, j.NodeID)
+	if node == nil {
+		// Schema drift: the DAG doesn't have the node the message refers
+		// to. Treat as a permanent failure so the join semantics fire
+		// and the run terminates — never crash.
+		perm := exec.Permanentf("worker: node %q not in dag version %s", j.NodeID, run.VersionID)
+		logger.Error("node missing from dag; marking failed", "error", perm.Error())
+		return p.fail(ctx, dg, j, nr, perm, logger, d)
+	}
+
+	// Build Inputs from direct parents' outputs.
+	inputs, err := p.buildInputs(ctx, dg, j.RunID, node)
+	if err != nil {
+		logger.Error("build inputs failed", "error", err.Error())
+		return "", err
+	}
+
+	// Resolve config templates.
+	resolved, err := exec.ResolveValue(node.Config, inputs)
+	if err != nil {
+		perm := exec.Permanent(fmt.Errorf("template resolution: %w", err))
+		return p.failPersistAndJoin(ctx, dg, j, nr, perm, nil, logger, d)
+	}
+	cfgMap, _ := resolved.(map[string]any)
+
+	// Persist running + input.
+	inputJSON, _ := json.Marshal(cfgMap)
+	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
+		Status:       store.NodeRunning,
+		InputJSON:    inputJSON,
+		SetStartedAt: true,
+	}); err != nil {
+		logger.Error("persist running failed", "error", err.Error())
+		return "", err
+	}
+
+	// Dispatch to the executor with the per-attempt timeout.
+	executor, ok := p.registry.Get(node.Type)
+	if !ok {
+		perm := exec.Permanentf("no executor registered for node type %q", node.Type)
+		return p.failPersistAndJoin(ctx, dg, j, nr, perm, inputJSON, logger, d)
+	}
+
+	view := exec.NodeView{ID: node.ID, Type: node.Type, Config: cfgMap}
+	execCtx, cancel := context.WithTimeout(ctx, p.nodeTimeout)
+	out, execErr := safeExecute(execCtx, executor, view, inputs)
+	cancel()
+
+	dur := p.now().Sub(startedAt)
+	if execErr != nil {
+		var outBytes []byte
+		if out != nil {
+			outBytes, _ = json.Marshal(out)
+		}
+		logger.Info("node executed", "status", "failed", "duration_ms", dur.Milliseconds(), "error", execErr.Error())
+		return p.failPersistAndJoin(ctx, dg, j, nr, execErr, append([]byte(nil), inputJSON...), logger, d, withOutputJSON(outBytes))
+	}
+
+	// Success.
+	outBytes, _ := json.Marshal(out)
+	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
+		Status:        store.NodeSuccess,
+		InputJSON:     inputJSON,
+		OutputJSON:    outBytes,
+		SetFinishedAt: true,
+	}); err != nil {
+		logger.Error("persist success failed", "error", err.Error())
+		return "", err
+	}
+	if err := p.join.OnNodeSuccess(ctx, dg, j.RunID, j.NodeID); err != nil {
+		// Join failures (Redis blip) leave the node_run as success but
+		// the run won't advance. Return op error so the message stays in
+		// PEL for reclaim.
+		logger.Error("OnNodeSuccess failed", "error", err.Error())
+		return store.NodeSuccess, err
+	}
+	logger.Info("node executed", "status", "success", "duration_ms", dur.Milliseconds())
+	return store.NodeSuccess, p.ackOrErr(ctx, d, logger)
+}
+
+// fail handles a failure detected BEFORE the executor was even called
+// (e.g., schema-drift). Persists the failed row + drives join +
+// acks.
+func (p *Processor) fail(
+	ctx context.Context, dg *dag.Dag, j jobs.Job, nr *store.NodeRun,
+	cause error, logger *slog.Logger, d *queue.Delivery,
+) (string, error) {
+	return p.failPersistAndJoin(ctx, dg, j, nr, cause, nil, logger, d)
+}
+
+// failPersistAndJoin is the shared sad-path tail: persist the
+// terminal failed status (with optional input/output bytes), call
+// OnNodeFailure, ack.
+func (p *Processor) failPersistAndJoin(
+	ctx context.Context, dg *dag.Dag, j jobs.Job, nr *store.NodeRun,
+	cause error, inputJSON []byte,
+	logger *slog.Logger, d *queue.Delivery,
+	opts ...failOpt,
+) (string, error) {
+	var outputJSON []byte
+	for _, o := range opts {
+		o(&outputJSON)
+	}
+	errMsg := ""
+	if cause != nil {
+		errMsg = cause.Error()
+	}
+	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
+		Status:        store.NodeFailed,
+		InputJSON:     inputJSON,
+		OutputJSON:    outputJSON,
+		Error:         errMsg,
+		SetFinishedAt: true,
+	}); err != nil {
+		logger.Error("persist failure failed", "error", err.Error())
+		return "", err
+	}
+	if err := p.join.OnNodeFailure(ctx, j.RunID, j.NodeID, cause); err != nil {
+		logger.Error("OnNodeFailure failed", "error", err.Error())
+		return store.NodeFailed, err
+	}
+	return store.NodeFailed, p.ackOrErr(ctx, d, logger)
+}
+
+type failOpt func(*[]byte)
+
+func withOutputJSON(b []byte) failOpt {
+	return func(p *[]byte) { *p = b }
+}
+
+func (p *Processor) ackOrErr(ctx context.Context, d *queue.Delivery, logger *slog.Logger) error {
+	if err := d.Ack(ctx); err != nil {
+		logger.Error("ack failed", "error", err.Error())
+		return err
+	}
+	return nil
+}
+
+// buildInputs loads every node_run for the run, finds the rows whose
+// node IDs are direct parents of `node`, and assembles an
+// exec.Inputs map from their decoded output_json.
+func (p *Processor) buildInputs(ctx context.Context, dg *dag.Dag, runID uuid.UUID, node *dag.Node) (exec.Inputs, error) {
+	parents := parentsOf(dg, node.ID)
+	if len(parents) == 0 {
+		return exec.Inputs{}, nil
+	}
+	parentSet := make(map[string]struct{}, len(parents))
+	for _, p := range parents {
+		parentSet[p] = struct{}{}
+	}
+
+	nrs, err := p.store.LoadNodeRuns(ctx, runID)
+	if err != nil {
+		return nil, fmt.Errorf("worker: load node_runs: %w", err)
+	}
+	inputs := make(exec.Inputs, len(parents))
+	for _, nr := range nrs {
+		if _, ok := parentSet[nr.NodeID]; !ok {
+			continue
+		}
+		if len(nr.OutputJSON) == 0 {
+			// Parent hasn't written output yet. The dispatcher's pending-
+			// parent counter should prevent this — surface as op error.
+			return nil, fmt.Errorf("worker: parent %s has no output_json yet", nr.NodeID)
+		}
+		var out exec.Output
+		if err := json.Unmarshal(nr.OutputJSON, &out); err != nil {
+			return nil, fmt.Errorf("worker: parent %s output unmarshal: %w", nr.NodeID, err)
+		}
+		inputs[nr.NodeID] = out
+	}
+	return inputs, nil
+}
+
+// loadDag fetches a workflow version (cache-on-hit) and returns the
+// parsed *dag.Dag. The cache is keyed by versionID — versions are
+// immutable so cache invalidation is moot.
+func (p *Processor) loadDag(ctx context.Context, workflowID, versionID uuid.UUID) (*dag.Dag, error) {
+	if cached, ok := p.dagCache.get(versionID); ok {
+		return cached, nil
+	}
+	// Resolve by versionID via a load-by-workflow-then-filter. Simple;
+	// versions are append-only so the filter is cheap.
+	wv, err := p.lookupVersion(ctx, workflowID, versionID)
+	if err != nil {
+		return nil, err
+	}
+	dg, err := dag.ParseAndValidate(wv.DagJSON)
+	if err != nil {
+		return nil, fmt.Errorf("worker: parse dag: %w", err)
+	}
+	p.dagCache.put(versionID, dg)
+	return dg, nil
+}
+
+// lookupVersion loads the specific version row referenced by a run.
+// Store.LoadWorkflowVersion takes a version number, not an id;
+// versions are immutable so loading by id requires a separate query.
+// For simplicity we load the latest and assert the id matches —
+// correct because a run.version_id ALWAYS points at the version that
+// was latest at run-create time.
+//
+// Future: add Store.LoadWorkflowVersionByID for an O(1) lookup.
+func (p *Processor) lookupVersion(ctx context.Context, workflowID, versionID uuid.UUID) (*store.WorkflowVersion, error) {
+	wv, err := p.store.LoadWorkflowVersion(ctx, workflowID, 0)
+	if err != nil {
+		return nil, err
+	}
+	if wv.ID != versionID {
+		// Workflow has a newer version than this run was created against.
+		// Load by version number via binary search — but we don't have
+		// LoadWorkflowVersionByID yet. For Sprint 5 we error out; a
+		// production fix lands when the gateway adds workflow-version
+		// editing in Sprint 9 and runs against historical versions
+		// become real.
+		return nil, fmt.Errorf("worker: workflow %s latest version (%s) differs from run's pinned version (%s); LoadWorkflowVersionByID not yet implemented", workflowID, wv.ID, versionID)
+	}
+	return wv, nil
+}
+
+func findNode(dg *dag.Dag, id string) *dag.Node {
+	for i := range dg.Nodes {
+		if dg.Nodes[i].ID == id {
+			return &dg.Nodes[i]
+		}
+	}
+	return nil
+}
+
+func parentsOf(dg *dag.Dag, childID string) []string {
+	var out []string
+	for _, e := range dg.Edges {
+		if e.Target == childID {
+			out = append(out, e.Source)
+		}
+	}
+	return out
+}
+
+func isTerminal(s string) bool {
+	return s == store.NodeSuccess || s == store.NodeFailed || s == store.NodeSkipped
+}
+
+// safeExecute wraps executor.Execute with panic recovery so a buggy
+// executor takes down only the single job, not the whole worker
+// process. Recovered panics surface as transient errors so Sprint 6's
+// retry kicks in.
+func safeExecute(ctx context.Context, e exec.Executor, view exec.NodeView, inputs exec.Inputs) (out exec.Output, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("executor panicked: %v", r)
+			out = nil
+		}
+	}()
+	return e.Execute(ctx, view, inputs)
+}
+
+// ─── tiny LRU-ish DAG cache ──────────────────────────────────────────────────
+//
+// Bounded map + insertion-order eviction. Not strict LRU but good
+// enough for the hot-workflow case (one or two workflows dominate;
+// they stay cached forever). Goroutine-safe.
+
+type dagCache struct {
+	mu    sync.Mutex
+	max   int
+	order []uuid.UUID
+	by    map[uuid.UUID]*dag.Dag
+}
+
+func newDagCache(max int) *dagCache {
+	return &dagCache{max: max, by: make(map[uuid.UUID]*dag.Dag, max)}
+}
+
+func (c *dagCache) get(id uuid.UUID) (*dag.Dag, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	d, ok := c.by[id]
+	return d, ok
+}
+
+func (c *dagCache) put(id uuid.UUID, d *dag.Dag) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, exists := c.by[id]; exists {
+		c.by[id] = d
+		return
+	}
+	if len(c.order) >= c.max {
+		evict := c.order[0]
+		c.order = c.order[1:]
+		delete(c.by, evict)
+	}
+	c.order = append(c.order, id)
+	c.by[id] = d
+}
+
+// Compile-time satisfies-interface checks. Keeps the runner Dispatcher
+// safely droppable into the JoinHook param.
+var _ JoinHook = (*runner.Dispatcher)(nil)
+var _ error = errors.New("compile-check") //nolint:errcheck // sanity reference

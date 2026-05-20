@@ -224,6 +224,33 @@ func (s *Store) LoadNodeRuns(ctx context.Context, runID uuid.UUID) ([]*NodeRun, 
 	return out, nil
 }
 
+// GetNodeRun loads one node_run by its (run_id, node_id, attempt) tuple
+// — the same unique key the worker job message carries. Returns
+// ErrNotFound when no matching row exists.
+func (s *Store) GetNodeRun(ctx context.Context, runID uuid.UUID, nodeID string, attempt int) (*NodeRun, error) {
+	nr := &NodeRun{}
+	var input, output []byte
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, run_id, node_id, node_type, status, input_json, output_json,
+		       attempt, started_at, finished_at, COALESCE(error, '')
+		  FROM node_runs
+		 WHERE run_id = $1 AND node_id = $2 AND attempt = $3`,
+		runID, nodeID, attempt,
+	).Scan(
+		&nr.ID, &nr.RunID, &nr.NodeID, &nr.NodeType, &nr.Status,
+		&input, &output, &nr.Attempt, &nr.StartedAt, &nr.FinishedAt, &nr.Error,
+	)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrNotFound
+	case err != nil:
+		return nil, fmt.Errorf("store: get node_run (%s,%s,%d): %w", runID, nodeID, attempt, err)
+	}
+	nr.InputJSON = input
+	nr.OutputJSON = output
+	return nr, nil
+}
+
 // LoadRun returns a single run row.
 func (s *Store) LoadRun(ctx context.Context, runID uuid.UUID) (*Run, error) {
 	r := &Run{}
