@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -262,7 +263,12 @@ func childrenOf(dg *dag.Dag, parentID string) []string {
 // if every other guard fails. A run shouldn't take this long; if it
 // does, Sprint 6's cancellation + Sprint 11's monitoring should fire
 // first.
-const runStateTTL = 24 * 60 * 60 // seconds — 24h
+//
+// MUST be a time.Duration. Passing a bare integer to pipe.Expire would
+// be reinterpreted as nanoseconds — that masked BUG-004, where
+// `24*60*60` became 86.4µs and the redis client truncated to 1s,
+// silently effectively-disabling the safety net.
+const runStateTTL = 24 * time.Hour
 
 // MarshalForLog is a tiny helper for slog calls that want the job's
 // JSON encoding in a log field.

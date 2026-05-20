@@ -288,7 +288,11 @@ func TestDistribution_DiamondDAGJoin(t *testing.T) {
 	prod := queue.NewProducer(rdb)
 	disp := runner.NewDispatcher(s, runner.QueueProducerAdapter{P: prod}, rdb)
 	reg := exec.NewRegistry()
-	exec.RegisterBuiltins(reg, nil)
+	// Non-nil trigger payload so a.payload templates into something
+	// observable downstream. With nil payload, b/c's from_a resolves to
+	// nil and the d.{b_branch,c_branch} assertion below trivially fails
+	// (BUG-005, surfaced during the Sprint 6 pre-DoD smoke).
+	exec.RegisterBuiltins(reg, map[string]any{"seed": "diamond"})
 	proc := worker.New(s, reg, disp, prod, slogTest(), worker.Config{
 		WorkerID: "test-worker-diamond", MaxAttempts: 3,
 	})
