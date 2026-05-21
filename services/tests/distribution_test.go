@@ -118,8 +118,12 @@ func seedWorkflowAndRun(t *testing.T, s *store.Store, name, dagJSON string) (uui
 }
 
 // bootWorkers spawns nWorkers goroutines that each pull from a unique
-// consumer in the group and dispatch to the supplied processor. Returns
-// a cleanup func that cancels the context and waits for drain.
+// consumer in the group and dispatch to the supplied processor. It
+// also spawns ONE Scheduler goroutine so delayed-enqueued retries
+// (Sprint 6 / ADR-018) get drained back into the main stream — without
+// this, retry-path tests time out because the ZSET grows but never
+// drains. Returns a cleanup func that cancels the context and waits
+// for drain.
 func bootWorkers(t *testing.T, rdb *redis.Client, proc *worker.Processor, nWorkers int) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -152,6 +156,13 @@ func bootWorkers(t *testing.T, rdb *redis.Client, proc *worker.Processor, nWorke
 			}
 		}()
 	}
+	// One scheduler per test process so delayed retries actually fire.
+	// A tight 25ms tick keeps tests fast — production uses 200ms.
+	sched := queue.NewScheduler(rdb, slogTest(), queue.SchedulerOpts{
+		TickInterval: 25 * time.Millisecond,
+	})
+	wg.Add(1)
+	go func() { defer wg.Done(); sched.Run(ctx) }()
 	return func() {
 		cancel()
 		// Bounded join — workers are designed to exit fast on ctx.Done().

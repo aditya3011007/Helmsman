@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/helmsman/helmsman/internal/backoff"
 	"github.com/helmsman/helmsman/internal/dag"
 	"github.com/helmsman/helmsman/internal/exec"
 	"github.com/helmsman/helmsman/internal/jobs"
@@ -49,11 +50,15 @@ type JoinHook interface {
 }
 
 // RetryProducer is what the processor needs to (a) re-enqueue a
-// transient-failure job at attempt+1 and (b) write a permanent /
-// max-attempts failure to the dead-letter stream. *queue.Producer
-// satisfies it; tests pass a recorder fake.
+// transient-failure job at attempt+1 (with optional backoff delay),
+// and (b) write a permanent / max-attempts failure to the dead-letter
+// stream. *queue.Producer satisfies it; tests pass a recorder fake.
+//
+// EnqueueAfter MUST treat delay <= 0 as immediate (same semantics as
+// Enqueue) so the processor's retry branch is a clean one-call swap.
 type RetryProducer interface {
 	Enqueue(ctx context.Context, j jobs.Job) (string, error)
+	EnqueueAfter(ctx context.Context, j jobs.Job, delay time.Duration) (string, error)
 	EnqueueDLQ(ctx context.Context, raw []byte, reason string) (string, error)
 }
 
@@ -62,14 +67,15 @@ type RetryProducer interface {
 // One Processor per worker goroutine; carries its own per-workflow
 // DAG cache so a hot workflow parses only once per goroutine.
 type Processor struct {
-	store       ProcessorStore
-	registry    *exec.Registry
-	join        JoinHook
-	producer    RetryProducer
-	logger      *slog.Logger
-	nodeTimeout time.Duration
-	workerID    string
-	maxAttempts int
+	store        ProcessorStore
+	registry     *exec.Registry
+	join         JoinHook
+	producer     RetryProducer
+	logger       *slog.Logger
+	nodeTimeout  time.Duration
+	workerID     string
+	maxAttempts  int
+	backoffCfg   backoff.Config
 
 	dagCache *dagCache
 	now      func() time.Time
@@ -87,9 +93,14 @@ type Config struct {
 	WorkerID string
 	// MaxAttempts caps how many times a transient failure can re-enqueue
 	// the same (run_id, node_id) job before the worker DLQs and finalizes.
-	// Sprint 5 retries IMMEDIATELY on transient failure; exponential
-	// backoff arrives in Sprint 6. Default 3.
+	// Default 3. May be overridden per-node via the node's config.retry
+	// block at runtime (S06-02).
 	MaxAttempts int
+	// BackoffConfig controls the exponential-backoff curve applied to
+	// retry re-enqueues (Sprint 6 / ADR-018). Zero-valued fields fall
+	// back to backoff package defaults. Per-node config.retry can
+	// override Base/MaxDelay/MaxAttempts at runtime.
+	BackoffConfig backoff.Config
 }
 
 // New constructs a Processor.
@@ -120,6 +131,7 @@ func New(s ProcessorStore, r *exec.Registry, j JoinHook, retryProducer RetryProd
 		nodeTimeout: cfg.NodeTimeout,
 		workerID:    cfg.WorkerID,
 		maxAttempts: cfg.MaxAttempts,
+		backoffCfg:  cfg.BackoffConfig,
 		dagCache:    newDagCache(cfg.DagCacheSize),
 		now:         time.Now,
 	}
@@ -315,8 +327,11 @@ func (p *Processor) failPersistAndJoin(
 		return "", err
 	}
 
+	// Resolve per-node retry policy: per-node config.retry overrides
+	// the worker-global backoff + maxAttempts (set from env at boot).
+	bcfg, maxAttempts := resolveRetryConfig(dg, j.NodeID, p.backoffCfg, p.maxAttempts)
 	permanent := cause != nil && exec.IsPermanent(cause)
-	maxedOut := j.Attempt >= p.maxAttempts
+	maxedOut := j.Attempt >= maxAttempts
 	canRetry := !permanent && !maxedOut && p.producer != nil
 
 	if canRetry {
@@ -324,14 +339,20 @@ func (p *Processor) failPersistAndJoin(
 		newNR, irr := p.store.InsertRetryNodeRun(ctx, j.RunID, j.NodeID, nr.NodeType, nextAttempt)
 		switch {
 		case irr == nil:
-			// Successfully inserted the retry row → enqueue the new attempt.
-			if _, err := p.producer.Enqueue(ctx, jobs.New(j.RunID, j.NodeID, nextAttempt)); err != nil {
-				logger.Error("enqueue retry failed", "error", err.Error(), "attempt", nextAttempt)
+			// Successfully inserted the retry row → enqueue the new
+			// attempt. ADR-016 promised Sprint 6 makes this a one-line
+			// swap of Enqueue → EnqueueAfter; backoff.Delay computes
+			// the wait based on the JUST-FAILED attempt number.
+			delay := backoff.Delay(j.Attempt, bcfg)
+			if _, err := p.producer.EnqueueAfter(ctx, jobs.New(j.RunID, j.NodeID, nextAttempt), delay); err != nil {
+				logger.Error("enqueue retry failed", "error", err.Error(), "attempt", nextAttempt, "delay_ms", delay.Milliseconds())
 				// Couldn't enqueue → no way to make progress. Fall through to DLQ.
 				return p.dlqAndFinalize(ctx, dg, j, d, cause, "enqueue retry failed: "+err.Error(), logger)
 			}
 			logger.Info("transient failure: scheduled retry",
-				"attempt", j.Attempt, "next_attempt", nextAttempt, "row_id", newNR.ID.String())
+				"attempt", j.Attempt, "next_attempt", nextAttempt,
+				"delay_ms", delay.Milliseconds(),
+				"row_id", newNR.ID.String())
 			return store.NodeFailed, p.ackOrErr(ctx, d, logger)
 		case errors.Is(irr, store.ErrNotFound):
 			// Another worker won the race. Ack and move on.
@@ -349,7 +370,7 @@ func (p *Processor) failPersistAndJoin(
 	case permanent:
 		reason = "permanent error: " + errMsg
 	case maxedOut:
-		reason = fmt.Sprintf("max attempts (%d) exceeded: %s", p.maxAttempts, errMsg)
+		reason = fmt.Sprintf("max attempts (%d) exceeded: %s", maxAttempts, errMsg)
 	}
 	return p.dlqAndFinalize(ctx, dg, j, d, cause, reason, logger)
 }
@@ -547,6 +568,68 @@ func (c *dagCache) put(id uuid.UUID, d *dag.Dag) {
 	}
 	c.order = append(c.order, id)
 	c.by[id] = d
+}
+
+// resolveRetryConfig merges the worker-global backoff config + maxAttempts
+// with the per-node `config.retry` block, if present. The per-node
+// override only adjusts fields that are explicitly set; absent fields
+// keep the global default.
+//
+// Per-node schema (validated by the shared-types zod):
+//
+//	"retry": {
+//	  "maxAttempts": 5,
+//	  "baseDelayMs": 500,
+//	  "maxDelayMs":  10000
+//	}
+//
+// Reading happens at retry-decision time (per-attempt) so a workflow
+// version bump that changes retry policy takes effect on the very next
+// retry without restarting workers.
+func resolveRetryConfig(dg *dag.Dag, nodeID string, global backoff.Config, globalMax int) (backoff.Config, int) {
+	cfg := global
+	maxAttempts := globalMax
+	node := findNode(dg, nodeID)
+	if node == nil {
+		return cfg, maxAttempts
+	}
+	rawRetry, ok := node.Config["retry"]
+	if !ok {
+		return cfg, maxAttempts
+	}
+	retryMap, ok := rawRetry.(map[string]any)
+	if !ok {
+		return cfg, maxAttempts
+	}
+	if v, ok := numericFrom(retryMap["maxAttempts"]); ok && v >= 1 {
+		maxAttempts = int(v)
+	}
+	if v, ok := numericFrom(retryMap["baseDelayMs"]); ok && v > 0 {
+		cfg.Base = time.Duration(v) * time.Millisecond
+	}
+	if v, ok := numericFrom(retryMap["maxDelayMs"]); ok && v > 0 {
+		cfg.MaxDelay = time.Duration(v) * time.Millisecond
+	}
+	return cfg, maxAttempts
+}
+
+// numericFrom accepts the three numeric shapes a JSON-decoded config
+// can land as: float64 (the json package default), json.Number, and
+// int. Returns the value as float64 + ok.
+func numericFrom(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
+	default:
+		return 0, false
+	}
 }
 
 // Compile-time satisfies-interface checks. Keeps the runner Dispatcher

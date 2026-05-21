@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -465,13 +466,14 @@ func TestProcessor_OperationalErrorOnGetNodeRunPropagates(t *testing.T) {
 
 // ─── Retry / DLQ / Max-attempts ──────────────────────────────────────────────
 
-// fakeProducer records every Enqueue + EnqueueDLQ call.
+// fakeProducer records every Enqueue + EnqueueAfter + EnqueueDLQ call.
 type fakeProducer struct {
-	mu        sync.Mutex
-	enqueued  []jobs.Job
-	dlq       []dlqEntry
-	enqErr    error
-	dlqErr    error
+	mu       sync.Mutex
+	enqueued []jobs.Job
+	delays   []time.Duration // parallel to enqueued; 0 for immediate Enqueue
+	dlq      []dlqEntry
+	enqErr   error
+	dlqErr   error
 }
 
 type dlqEntry struct {
@@ -486,6 +488,18 @@ func (f *fakeProducer) Enqueue(_ context.Context, j jobs.Job) (string, error) {
 		return "", f.enqErr
 	}
 	f.enqueued = append(f.enqueued, j)
+	f.delays = append(f.delays, 0)
+	return uuid.NewString(), nil
+}
+
+func (f *fakeProducer) EnqueueAfter(_ context.Context, j jobs.Job, delay time.Duration) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.enqErr != nil {
+		return "", f.enqErr
+	}
+	f.enqueued = append(f.enqueued, j)
+	f.delays = append(f.delays, delay)
 	return uuid.NewString(), nil
 }
 

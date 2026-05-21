@@ -218,20 +218,36 @@ func (d *Dispatcher) OnNodeFailure(ctx context.Context, runID uuid.UUID, failedN
 	return d.store.FinishRun(ctx, runID, store.RunFailed, msg)
 }
 
-// maybeFinalizeSuccess checks whether every node_run is terminal-success
-// and finalizes the run if so. Cheap query — runs every time a leaf
-// node succeeds. A converged run (single leaf) hits this exactly once.
+// maybeFinalizeSuccess checks whether the LATEST attempt of every node
+// is `success` and finalizes the run if so. Cheap query — runs every
+// time a leaf node succeeds. A converged run (single leaf, no retries)
+// hits this exactly once.
+//
+// Sprint 6 (S06-02 retries) introduces multiple node_runs rows per
+// node_id when an executor flakes. Earlier attempts stay as `failed`
+// rows; the highest-attempt row holds the canonical terminal status.
+// Without the "latest attempt per node" reduction, a successful retry
+// (e.g., attempt 3 = success after attempts 1 and 2 failed) would
+// leave maybeFinalizeSuccess wedged because the early `failed` rows
+// trip the all-success check.
 func (d *Dispatcher) maybeFinalizeSuccess(ctx context.Context, runID uuid.UUID) error {
 	nrs, err := d.store.LoadNodeRuns(ctx, runID)
 	if err != nil {
 		return fmt.Errorf("dispatcher: load node_runs for finalize: %w", err)
 	}
+	latestByNode := make(map[string]*store.NodeRun, len(nrs))
 	for _, nr := range nrs {
+		if cur, ok := latestByNode[nr.NodeID]; !ok || nr.Attempt > cur.Attempt {
+			latestByNode[nr.NodeID] = nr
+		}
+	}
+	for _, nr := range latestByNode {
 		if nr.Status != store.NodeSuccess {
 			return nil
 		}
 	}
-	// Every node succeeded. Delete the pending hash + finalize the run.
+	// Every node's latest attempt succeeded. Delete the pending hash +
+	// finalize the run.
 	if err := d.rdb.Del(ctx, pendingKey(runID)).Err(); err != nil {
 		return fmt.Errorf("dispatcher: delete pending hash: %w", err)
 	}

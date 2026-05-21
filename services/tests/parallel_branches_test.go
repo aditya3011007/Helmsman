@@ -85,6 +85,13 @@ func bootWorkerFleet(
 			}
 		}()
 	}
+	// One scheduler shared across the fleet — drains delayed-enqueue
+	// retries (Sprint 6 / ADR-018). 25ms tick keeps tests fast.
+	sched := queue.NewScheduler(rdb, slogTest(), queue.SchedulerOpts{
+		TickInterval: 25 * time.Millisecond,
+	})
+	wg.Add(1)
+	go func() { defer wg.Done(); sched.Run(ctx) }()
 	return func() {
 		cancel()
 		done := make(chan struct{})

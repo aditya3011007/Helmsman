@@ -27,6 +27,26 @@ export interface NodeTypeDescriptor {
 const httpHeaders = z.record(z.string()).default({});
 const httpMethod = z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD']);
 
+/**
+ * Per-node retry policy override. Sprint 6 / ADR-018.
+ *
+ * Worker reads these at retry-decision time and merges them with the
+ * worker-global defaults (env JOB_BASE_DELAY_MS / JOB_MAX_DELAY_MS /
+ * JOB_MAX_ATTEMPTS). Unset fields keep the global value.
+ *
+ * Bounds:
+ *   maxAttempts  : 1..20         (above this, use the DLQ flow)
+ *   baseDelayMs  : 1..60_000     (1ms..1min)
+ *   maxDelayMs   : 1..3_600_000  (1ms..1h)
+ */
+const retryConfig = z
+  .object({
+    maxAttempts: z.number().int().min(1).max(20).optional(),
+    baseDelayMs: z.number().int().positive().max(60_000).optional(),
+    maxDelayMs: z.number().int().positive().max(3_600_000).optional(),
+  })
+  .strict();
+
 // ─── Per-type config schemas ────────────────────────────────────────────────
 
 const triggerManualConfig = z.object({}).strict();
@@ -50,6 +70,7 @@ const actionHttpConfig = z
     headers: httpHeaders,
     body: z.unknown().optional(),
     timeoutMs: z.number().int().positive().max(60_000).default(15_000),
+    retry: retryConfig.optional(),
   })
   .strict();
 
@@ -57,6 +78,7 @@ const actionTransformConfig = z
   .object({
     /** JSON mapping; values may contain `{{nodeId.field}}` templates. */
     mapping: z.record(z.unknown()),
+    retry: retryConfig.optional(),
   })
   .strict();
 
@@ -64,12 +86,14 @@ const logicBranchConfig = z
   .object({
     /** Boolean expression evaluated against resolved templates. */
     condition: z.string().min(1),
+    retry: retryConfig.optional(),
   })
   .strict();
 
 const actionDelayConfig = z
   .object({
     delayMs: z.number().int().positive().max(24 * 60 * 60 * 1000),
+    retry: retryConfig.optional(),
   })
   .strict();
 
@@ -78,6 +102,7 @@ const aiCommonConfig = z.object({
   input: z.string().min(1),
   /** Optional provider preference; defaults to the failover chain. */
   provider: z.enum(['auto', 'groq', 'gemini', 'openrouter']).default('auto'),
+  retry: retryConfig.optional(),
 });
 
 const aiSummarizeConfig = aiCommonConfig

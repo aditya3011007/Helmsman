@@ -21,9 +21,14 @@ import (
 // Stream + consumer-group names. Stable across deployments — workers,
 // dispatchers, and ops tools all need to agree on these strings.
 const (
-	StreamJobs   = "helmsman:jobs"
-	StreamDLQ    = "helmsman:jobs:dlq"
-	GroupWorkers = "helmsman:workers"
+	StreamJobs    = "helmsman:jobs"
+	StreamDLQ     = "helmsman:jobs:dlq"
+	GroupWorkers  = "helmsman:workers"
+	// StreamDelayed is the sorted set that holds future-ready jobs.
+	// score = Unix ms when the job becomes ready; member = the same
+	// marshaled jobs.Job bytes the main stream would carry. Drained
+	// into StreamJobs by Scheduler (S06-02 / ADR-018).
+	StreamDelayed = "helmsman:jobs:delayed"
 )
 
 // Field name under which the JSON-encoded jobs.Job rides. Redis Streams
@@ -119,6 +124,36 @@ func (p *Producer) Enqueue(ctx context.Context, j jobs.Job) (string, error) {
 		Stream: StreamJobs,
 		Values: map[string]any{fieldJob: raw},
 	}).Result()
+}
+
+// EnqueueAfter schedules j for delivery after delay has elapsed. The
+// job lands in the delayed-jobs ZSET keyed by `now + delay`; the
+// Scheduler drains it into the main stream when the score is due.
+//
+// delay <= 0 is identical to Enqueue (immediate delivery).
+//
+// Returns a synthetic identifier suitable for log correlation:
+//
+//	"delayed:<ready_at_unix_ms>:<run_id>:<node_id>:<attempt>"
+//
+// (the real stream message ID is generated later, when the Scheduler
+// XADDs the job).
+func (p *Producer) EnqueueAfter(ctx context.Context, j jobs.Job, delay time.Duration) (string, error) {
+	if delay <= 0 {
+		return p.Enqueue(ctx, j)
+	}
+	raw, err := j.Marshal()
+	if err != nil {
+		return "", err
+	}
+	readyAtMs := time.Now().Add(delay).UnixMilli()
+	if err := p.rdb.ZAdd(ctx, StreamDelayed, redis.Z{
+		Score:  float64(readyAtMs),
+		Member: string(raw),
+	}).Err(); err != nil {
+		return "", fmt.Errorf("producer: ZADD %s: %w", StreamDelayed, err)
+	}
+	return fmt.Sprintf("delayed:%d:%s:%s:%d", readyAtMs, j.RunID, j.NodeID, j.Attempt), nil
 }
 
 // EnqueueDLQ writes a payload directly to the dead-letter stream.

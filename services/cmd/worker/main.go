@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/helmsman/helmsman/internal/backoff"
 	"github.com/helmsman/helmsman/internal/exec"
 	"github.com/helmsman/helmsman/internal/queue"
 	"github.com/helmsman/helmsman/internal/runner"
@@ -130,8 +131,9 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 	prod := queue.NewProducer(rdb)
 	disp := runner.NewDispatcher(s, runner.QueueProducerAdapter{P: prod}, rdb)
 	proc := worker.New(s, reg, disp, prod, logger, worker.Config{
-		WorkerID:    cfg.ConsumerID, // stamps node_runs.worker_id on every update
-		MaxAttempts: maxAttemptsFromEnv(),
+		WorkerID:      cfg.ConsumerID, // stamps node_runs.worker_id on every update
+		MaxAttempts:   maxAttemptsFromEnv(),
+		BackoffConfig: backoffConfigFromEnv(),
 	})
 
 	// Cancellable context drives all goroutines.
@@ -165,6 +167,16 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 		wg.Add(1)
 		go reclaimLoop(runCtx, &wg, reclaimer, proc, logger.With("role", "reclaim"))
 	}
+
+	// One scheduler ticker per process — drains the delayed-jobs ZSET
+	// into the main stream. Multiple scheduler instances across replicas
+	// are safe (Lua atomicity, ADR-018).
+	sched := queue.NewScheduler(rdb, logger.With("role", "scheduler"), queue.SchedulerOpts{
+		TickInterval: schedulerTickFromEnv(),
+		BatchSize:    schedulerBatchFromEnv(),
+	})
+	wg.Add(1)
+	go func() { defer wg.Done(); sched.Run(runCtx) }()
 
 	logger.Info("worker ready",
 		"version", version.Version,
@@ -317,4 +329,73 @@ func maxAttemptsFromEnv() int {
 		return 3
 	}
 	return n
+}
+
+// Sprint 6 / ADR-018 backoff env knobs. All optional — backoff falls
+// back to backoff.Default* when unset.
+const (
+	EnvBackoffBaseDelayMs = "JOB_BASE_DELAY_MS"
+	EnvBackoffMaxDelayMs  = "JOB_MAX_DELAY_MS"
+	EnvBackoffJitterMin   = "JOB_JITTER_MIN"
+	EnvBackoffJitterMax   = "JOB_JITTER_MAX"
+)
+
+func backoffConfigFromEnv() backoff.Config {
+	var cfg backoff.Config
+	if v, ok := durationFromMsEnv(EnvBackoffBaseDelayMs); ok {
+		cfg.Base = v
+	}
+	if v, ok := durationFromMsEnv(EnvBackoffMaxDelayMs); ok {
+		cfg.MaxDelay = v
+	}
+	if v, ok := floatFromEnv(EnvBackoffJitterMin); ok {
+		cfg.JitterMin = v
+	}
+	if v, ok := floatFromEnv(EnvBackoffJitterMax); ok {
+		cfg.JitterMax = v
+	}
+	return cfg
+}
+
+func schedulerTickFromEnv() time.Duration {
+	if v, ok := durationFromMsEnv(queue.EnvSchedulerIntervalMs); ok {
+		return v
+	}
+	return queue.DefaultSchedulerTick
+}
+
+func schedulerBatchFromEnv() int {
+	raw := os.Getenv(queue.EnvSchedulerBatchSize)
+	if raw == "" {
+		return queue.DefaultSchedulerBatchSize
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		return queue.DefaultSchedulerBatchSize
+	}
+	return n
+}
+
+func durationFromMsEnv(name string) (time.Duration, bool) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return 0, false
+	}
+	ms, err := strconv.Atoi(raw)
+	if err != nil || ms < 1 {
+		return 0, false
+	}
+	return time.Duration(ms) * time.Millisecond, true
+}
+
+func floatFromEnv(name string) (float64, bool) {
+	raw := os.Getenv(name)
+	if raw == "" {
+		return 0, false
+	}
+	f, err := strconv.ParseFloat(raw, 64)
+	if err != nil || f <= 0 {
+		return 0, false
+	}
+	return f, true
 }
