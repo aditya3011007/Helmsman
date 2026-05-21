@@ -174,7 +174,7 @@ func (r *Runner) executeOne(
 	resolved, err := exec.ResolveValue(node.Config, inputs)
 	if err != nil {
 		// Template-resolution failure is permanent (workflow is broken).
-		permErr := exec.Permanent(fmt.Errorf("template resolution: %w", err))
+		permErr := exec.Permanent(exec.ClassTemplate, fmt.Errorf("template resolution: %w", err))
 		r.persistTerminal(ctx, nr, store.NodeFailed, nil, nil, permErr)
 		res.Error = permErr
 		return res
@@ -196,7 +196,7 @@ func (r *Runner) executeOne(
 	// Dispatch to the executor.
 	executor, ok := r.registry.Get(node.Type)
 	if !ok {
-		permErr := exec.Permanentf("no executor registered for node type %q", node.Type)
+		permErr := exec.Permanentf(exec.ClassConfig, "no executor registered for node type %q", node.Type)
 		r.persistTerminal(ctx, nr, store.NodeFailed, inputJSON, nil, permErr)
 		res.Error = permErr
 		return res

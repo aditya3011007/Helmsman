@@ -318,7 +318,7 @@ func TestRegisterBuiltins_TriggerPayloadIsBound(t *testing.T) {
 // PermanentError wrapping (ADR-010 promise).
 func TestPermanentError_WrappingIsCompatibleWithErrorsIs(t *testing.T) {
 	base := errors.New("root cause")
-	wrapped := exec.Permanent(base)
+	wrapped := exec.Permanent(exec.ClassConfig, base)
 	if !errors.Is(wrapped, base) {
 		t.Error("errors.Is should walk through PermanentError.Cause")
 	}

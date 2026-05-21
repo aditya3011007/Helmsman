@@ -90,7 +90,7 @@ func TestRegistry_TypesSorted(t *testing.T) {
 
 func TestPermanent_WrapsCauseAndUnwraps(t *testing.T) {
 	base := errors.New("boom")
-	p := exec.Permanent(base)
+	p := exec.Permanent(exec.ClassConfig, base)
 	if !exec.IsPermanent(p) {
 		t.Error("expected IsPermanent to return true")
 	}
@@ -99,19 +99,27 @@ func TestPermanent_WrapsCauseAndUnwraps(t *testing.T) {
 	}
 }
 
-func TestPermanent_NilPassThrough(t *testing.T) {
-	if exec.Permanent(nil) != nil {
-		t.Error("Permanent(nil) should return nil")
+func TestPermanent_NilCausePreservesClass(t *testing.T) {
+	// Sprint 6 dropped the nil-pass-through (constructor sugar took
+	// a class string instead). Callers who used to pass nil for "no
+	// error" are expected to just return nil themselves.
+	p := exec.Permanent(exec.ClassConfig, nil)
+	if !exec.IsPermanent(p) {
+		t.Error("Permanent(class, nil) should still type as permanent")
+	}
+	if got := p.Error(); got != "permanent[config]" {
+		t.Errorf("message: got %q, want %q", got, "permanent[config]")
 	}
 }
 
 func TestPermanentf_FormatsAndIsPermanent(t *testing.T) {
-	err := exec.Permanentf("bad config for node %s: %d", "n1", 42)
+	err := exec.Permanentf(exec.ClassConfig, "bad config for node %s: %d", "n1", 42)
 	if !exec.IsPermanent(err) {
 		t.Fatal("expected permanent")
 	}
-	if got := err.Error(); got != "permanent error: bad config for node n1: 42" {
-		t.Errorf("message: got %q", got)
+	const want = "permanent[config]: bad config for node n1: 42"
+	if got := err.Error(); got != want {
+		t.Errorf("message: got %q, want %q", got, want)
 	}
 }
 

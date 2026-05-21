@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -61,19 +62,19 @@ func (a *ActionHTTP) Execute(ctx context.Context, node NodeView, _ Inputs) (Outp
 	method, _ := node.Config["method"].(string)
 	urlStr, _ := node.Config["url"].(string)
 	if method == "" || urlStr == "" {
-		return nil, Permanentf("action.http node %q: missing required 'method' or 'url'", node.ID)
+		return nil, Permanentf(ClassConfig, "action.http node %q: missing required 'method' or 'url'", node.ID)
 	}
 
 	u, err := url.Parse(urlStr)
 	if err != nil {
-		return nil, Permanentf("action.http node %q: invalid url %q: %v", node.ID, urlStr, err)
+		return nil, Permanentf(ClassConfig, "action.http node %q: invalid url %q: %v", node.ID, urlStr, err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return nil, Permanentf("action.http node %q: unsupported scheme %q", node.ID, u.Scheme)
+		return nil, Permanentf(ClassConfig, "action.http node %q: unsupported scheme %q", node.ID, u.Scheme)
 	}
 	if !a.allowPrivateHosts {
 		if reason := destinationIsPrivate(u.Host); reason != "" {
-			return nil, Permanentf(
+			return nil, Permanentf(ClassConfig,
 				"action.http node %q: destination %q is private (%s); "+
 					"set ENGINE_ALLOW_PRIVATE_HTTP=true to override (intended for tests)",
 				node.ID, u.Host, reason,
@@ -93,14 +94,14 @@ func (a *ActionHTTP) Execute(ctx context.Context, node NodeView, _ Inputs) (Outp
 		// JSON-encode whatever body shape was supplied.
 		buf, err := json.Marshal(raw)
 		if err != nil {
-			return nil, Permanentf("action.http node %q: body marshal: %v", node.ID, err)
+			return nil, Permanentf(ClassConfig, "action.http node %q: body marshal: %v", node.ID, err)
 		}
 		bodyReader = bytes.NewReader(buf)
 	}
 
 	req, err := http.NewRequestWithContext(reqCtx, strings.ToUpper(method), urlStr, bodyReader)
 	if err != nil {
-		return nil, Permanentf("action.http node %q: build request: %v", node.ID, err)
+		return nil, Permanentf(ClassConfig, "action.http node %q: build request: %v", node.ID, err)
 	}
 	if bodyReader != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -115,14 +116,26 @@ func (a *ActionHTTP) Execute(ctx context.Context, node NodeView, _ Inputs) (Outp
 
 	resp, err := a.client.Do(req)
 	if err != nil {
-		// Network / timeout / context errors → transient.
-		return nil, fmt.Errorf("action.http node %q: request failed: %w", node.ID, err)
+		// User cancel (S06-06 propagates this via execCtx) → permanent.
+		// Per-attempt timeout → transient (retry might catch a faster
+		// upstream window). Anything else (DNS, connection-refused,
+		// TLS handshake, read-after-headers) → transient network.
+		switch {
+		case errors.Is(err, context.Canceled):
+			return nil, Permanent(ClassCancelled, fmt.Errorf("action.http node %q: cancelled: %w", node.ID, err))
+		case errors.Is(err, context.DeadlineExceeded):
+			return nil, Transient(ClassTimeout, fmt.Errorf("action.http node %q: request timeout: %w", node.ID, err))
+		default:
+			return nil, Transient(ClassNetwork, fmt.Errorf("action.http node %q: request failed: %w", node.ID, err))
+		}
 	}
 	defer resp.Body.Close() //nolint:errcheck // response body close
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("action.http node %q: read response: %w", node.ID, err)
+		// Mid-read failure — usually a server hangup; classify as
+		// network so the retry policy gets a shot.
+		return nil, Transient(ClassNetwork, fmt.Errorf("action.http node %q: read response: %w", node.ID, err))
 	}
 
 	out := Output{
@@ -133,11 +146,11 @@ func (a *ActionHTTP) Execute(ctx context.Context, node NodeView, _ Inputs) (Outp
 
 	switch {
 	case resp.StatusCode >= 500:
-		return out, fmt.Errorf(
+		return out, Transientf(ClassHTTP5xx,
 			"action.http node %q: server error %d", node.ID, resp.StatusCode,
 		)
 	case resp.StatusCode >= 400:
-		return out, Permanentf(
+		return out, Permanentf(ClassHTTP4xx,
 			"action.http node %q: client error %d", node.ID, resp.StatusCode,
 		)
 	default:

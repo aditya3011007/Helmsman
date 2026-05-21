@@ -74,6 +74,11 @@ type NodeRun struct {
 	// by the in-process runner (tests, or the Sprint-4 RunInProcess
 	// path) or hasn't been claimed yet.
 	WorkerID string
+	// ErrorClass is the Sprint-6 typed-error class (ADR-017) — one
+	// of the exec.Class* constants (network / http_5xx / timeout /
+	// unknown / http_4xx / config / template / cancelled), or empty
+	// when the row succeeded.
+	ErrorClass string
 }
 
 // CreateRunParams is the input to Store.CreateRun. Nodes is the

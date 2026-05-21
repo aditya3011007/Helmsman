@@ -194,7 +194,7 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 		// Schema drift: the DAG doesn't have the node the message refers
 		// to. Treat as a permanent failure so the join semantics fire
 		// and the run terminates — never crash.
-		perm := exec.Permanentf("worker: node %q not in dag version %s", j.NodeID, run.VersionID)
+		perm := exec.Permanentf(exec.ClassConfig, "worker: node %q not in dag version %s", j.NodeID, run.VersionID)
 		logger.Error("node missing from dag; marking failed", "error", perm.Error())
 		return p.fail(ctx, dg, j, nr, perm, logger, d)
 	}
@@ -209,7 +209,7 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	// Resolve config templates.
 	resolved, err := exec.ResolveValue(node.Config, inputs)
 	if err != nil {
-		perm := exec.Permanent(fmt.Errorf("template resolution: %w", err))
+		perm := exec.Permanent(exec.ClassTemplate, fmt.Errorf("template resolution: %w", err))
 		return p.failPersistAndJoin(ctx, dg, j, nr, perm, nil, logger, d)
 	}
 	cfgMap, _ := resolved.(map[string]any)
@@ -229,7 +229,7 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	// Dispatch to the executor with the per-attempt timeout.
 	executor, ok := p.registry.Get(node.Type)
 	if !ok {
-		perm := exec.Permanentf("no executor registered for node type %q", node.Type)
+		perm := exec.Permanentf(exec.ClassConfig, "no executor registered for node type %q", node.Type)
 		return p.failPersistAndJoin(ctx, dg, j, nr, perm, inputJSON, logger, d)
 	}
 
@@ -314,12 +314,16 @@ func (p *Processor) failPersistAndJoin(
 		errMsg = cause.Error()
 	}
 
-	// First: persist THIS attempt as failed.
+	// First: persist THIS attempt as failed. Classify the cause so the
+	// row records WHY the executor failed — Sprint 9's UI groups runs
+	// by error_class.
+	errClass := exec.Classify(cause)
 	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
 		Status:        store.NodeFailed,
 		InputJSON:     inputJSON,
 		OutputJSON:    outputJSON,
 		Error:         errMsg,
+		ErrorClass:    errClass,
 		WorkerID:      p.workerID,
 		SetFinishedAt: true,
 	}); err != nil {
@@ -518,12 +522,13 @@ func isTerminal(s string) bool {
 
 // safeExecute wraps executor.Execute with panic recovery so a buggy
 // executor takes down only the single job, not the whole worker
-// process. Recovered panics surface as transient errors so Sprint 6's
-// retry kicks in.
+// process. Recovered panics surface as permanent-config errors —
+// retrying programmer bugs gets us nowhere, and the panic message
+// shows up in the node_run row + DLQ for triage.
 func safeExecute(ctx context.Context, e exec.Executor, view exec.NodeView, inputs exec.Inputs) (out exec.Output, err error) {
 	defer func() {
 		if r := recover(); r != nil {
-			err = fmt.Errorf("executor panicked: %v", r)
+			err = exec.Permanentf(exec.ClassConfig, "executor panicked: %v", r)
 			out = nil
 		}
 	}()

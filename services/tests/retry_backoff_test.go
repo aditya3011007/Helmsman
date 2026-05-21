@@ -145,23 +145,32 @@ func TestRetryBackoff_FlakyUpstreamRetriesWithIncreasingDelay(t *testing.T) {
 		t.Errorf("trigger node `a`: want 1 success attempt, got %+v", a)
 	}
 
-	// HTTP node: 3 attempts with statuses failed/failed/success.
+	// HTTP node: 3 attempts with statuses failed/failed/success. The
+	// two failed rows must carry error_class=http_5xx (Sprint 6
+	// S06-03 classification); the success row clears the class.
 	httpAttempts := byNodeAttempt["http"]
 	if len(httpAttempts) != 3 {
 		t.Fatalf("http node attempts = %d, want 3 (got rows: %+v)", len(httpAttempts), httpAttempts)
 	}
-	for n, wantStatus := range map[int]string{
-		1: store.NodeFailed,
-		2: store.NodeFailed,
-		3: store.NodeSuccess,
-	} {
+	wantPerAttempt := map[int]struct {
+		Status     string
+		ErrorClass string
+	}{
+		1: {store.NodeFailed, "http_5xx"},
+		2: {store.NodeFailed, "http_5xx"},
+		3: {store.NodeSuccess, ""}, // success → class stays empty.
+	}
+	for n, want := range wantPerAttempt {
 		nr := httpAttempts[n]
 		if nr == nil {
 			t.Errorf("http attempt %d: missing row", n)
 			continue
 		}
-		if nr.Status != wantStatus {
-			t.Errorf("http attempt %d: status=%q, want %q (error=%s)", n, nr.Status, wantStatus, nr.Error)
+		if nr.Status != want.Status {
+			t.Errorf("http attempt %d: status=%q, want %q (error=%s)", n, nr.Status, want.Status, nr.Error)
+		}
+		if nr.ErrorClass != want.ErrorClass {
+			t.Errorf("http attempt %d: error_class=%q, want %q", n, nr.ErrorClass, want.ErrorClass)
 		}
 	}
 

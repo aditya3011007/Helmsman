@@ -562,7 +562,7 @@ func TestProcessor_PermanentFailureGoesToDLQ(t *testing.T) {
 		}
 	}
 	reg := exec.NewRegistry()
-	reg.Register("action.transform", &fakeExecutor{err: exec.Permanentf("bad config")})
+	reg.Register("action.transform", &fakeExecutor{err: exec.Permanentf(exec.ClassConfig, "bad config")})
 	fp := &fakeProducer{}
 
 	p := worker.New(fs, reg, fj, fp, slogTestLogger(), worker.Config{MaxAttempts: 3})
