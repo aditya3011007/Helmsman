@@ -23,13 +23,17 @@ const (
 // executor that returns *exec.Reschedule) sit in this status between
 // re-deliveries. The worker treats it as non-terminal — re-delivery
 // resumes execution rather than acking as a no-op.
+//
+// `cancelled` is Sprint 6 / S06-06: any node that was running or
+// pending when its parent run got cancelled lands here. Terminal.
 const (
-	NodePending = "pending"
-	NodeRunning = "running"
-	NodeSuccess = "success"
-	NodeFailed  = "failed"
-	NodeSkipped = "skipped"
-	NodeDelayed = "delayed"
+	NodePending   = "pending"
+	NodeRunning   = "running"
+	NodeSuccess   = "success"
+	NodeFailed    = "failed"
+	NodeSkipped   = "skipped"
+	NodeDelayed   = "delayed"
+	NodeCancelled = "cancelled"
 )
 
 // Trigger types (mirror `runs.trigger_type` CHECK constraint).

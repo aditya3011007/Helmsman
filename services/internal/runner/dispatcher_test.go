@@ -61,10 +61,12 @@ func (r *recordingProducer) jobs() []jobs.Job {
 	return out
 }
 
-// dispatcherStore extends fakeStore with LoadNodeRuns for dispatcher tests.
+// dispatcherStore extends fakeStore with LoadNodeRuns + LoadRun for
+// dispatcher tests.
 type dispatcherStore struct {
 	*fakeStore
 	nodeRuns []*store.NodeRun
+	run      *store.Run // optional; nil → LoadRun returns ErrNotFound
 }
 
 func (d *dispatcherStore) LoadNodeRuns(_ context.Context, _ uuid.UUID) ([]*store.NodeRun, error) {
@@ -78,6 +80,14 @@ func (d *dispatcherStore) LoadNodeRuns(_ context.Context, _ uuid.UUID) ([]*store
 		out[i] = &copyNR
 	}
 	return out, nil
+}
+
+func (d *dispatcherStore) LoadRun(_ context.Context, _ uuid.UUID) (*store.Run, error) {
+	if d.run == nil {
+		return nil, store.ErrNotFound
+	}
+	r := *d.run
+	return &r, nil
 }
 
 // ─── Dispatcher.Start: seeds counter + enqueues roots ────────────────────────

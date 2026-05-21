@@ -466,6 +466,54 @@ paths:
         '401': { description: 'Missing or invalid bearer token.' }
         '404': { description: 'Not found, not owned by the authed user, or version does not exist.' }
 
+  /runs/{id}/cancel:
+    post:
+      tags: [runs]
+      summary: Request cancellation of an in-flight run (Sprint 6 / S06-06)
+      description: |
+        Transitions the run to `cancelling` in Postgres and publishes the
+        run id on the `helmsman:run:cancel` redis channel. Worker
+        replicas subscribed to that channel cancel any in-flight
+        execCtx for the run; the dispatcher then finalises the run as
+        `cancelled`. Idempotent at the cancellation-request level —
+        repeated calls on a still-cancelling run return 409.
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Cancel accepted; the run is transitioning to `cancelled`.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id, status]
+                properties:
+                  run_id: { type: string, format: uuid }
+                  status:
+                    type: string
+                    enum: [cancelling]
+        '400':
+          description: 'Path id is not a UUID.'
+        '401':
+          description: 'Missing or invalid bearer token.'
+        '404':
+          description: 'Run not found OR not owned by the authed user (single 404 to avoid enumeration leaks).'
+        '409':
+          description: 'Run is already in a terminal status (success / failed / cancelled / cancelling).'
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error, status]
+                properties:
+                  error: { type: string, enum: [run_not_cancellable] }
+                  message: { type: string }
+                  status: { type: string }
+
   /users/me:
     get:
       tags: [users]

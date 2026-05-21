@@ -44,9 +44,16 @@ type ProcessorStore interface {
 
 // JoinHook is the dispatcher subset the processor calls after a node
 // reaches a terminal status. *runner.Dispatcher satisfies it.
+//
+// OnRunCancel (Sprint 6 / S06-06) is invoked when a node terminates
+// because the run was cancelled (not because it failed on its own).
+// The dispatcher marks every other pending/running/delayed node_run
+// for the run as `cancelled`, deletes the pending hash + delayed
+// ZSET entries, and sets runs.status = `cancelled`.
 type JoinHook interface {
 	OnNodeSuccess(ctx context.Context, dg *dag.Dag, runID uuid.UUID, completedNodeID string) error
 	OnNodeFailure(ctx context.Context, runID uuid.UUID, failedNodeID string, cause error) error
+	OnRunCancel(ctx context.Context, runID uuid.UUID, cause error) error
 }
 
 // RetryProducer is what the processor needs to (a) re-enqueue a
@@ -67,15 +74,16 @@ type RetryProducer interface {
 // One Processor per worker goroutine; carries its own per-workflow
 // DAG cache so a hot workflow parses only once per goroutine.
 type Processor struct {
-	store        ProcessorStore
-	registry     *exec.Registry
-	join         JoinHook
-	producer     RetryProducer
-	logger       *slog.Logger
-	nodeTimeout  time.Duration
-	workerID     string
-	maxAttempts  int
-	backoffCfg   backoff.Config
+	store       ProcessorStore
+	registry    *exec.Registry
+	join        JoinHook
+	producer    RetryProducer
+	logger      *slog.Logger
+	nodeTimeout time.Duration
+	workerID    string
+	maxAttempts int
+	backoffCfg  backoff.Config
+	canceller   *Canceller
 
 	dagCache *dagCache
 	now      func() time.Time
@@ -101,6 +109,11 @@ type Config struct {
 	// back to backoff package defaults. Per-node config.retry can
 	// override Base/MaxDelay/MaxAttempts at runtime.
 	BackoffConfig backoff.Config
+	// Canceller routes redis run-cancel signals (Sprint 6 / S06-06)
+	// into the per-node execCtx so an in-flight HTTP request, etc.,
+	// aborts cleanly. nil disables cancellation (only safe for tests
+	// that don't exercise the cancel path).
+	Canceller *Canceller
 }
 
 // New constructs a Processor.
@@ -132,6 +145,7 @@ func New(s ProcessorStore, r *exec.Registry, j JoinHook, retryProducer RetryProd
 		workerID:    cfg.WorkerID,
 		maxAttempts: cfg.MaxAttempts,
 		backoffCfg:  cfg.BackoffConfig,
+		canceller:   cfg.Canceller,
 		dagCache:    newDagCache(cfg.DagCacheSize),
 		now:         time.Now,
 	}
@@ -176,6 +190,24 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	if isTerminal(nr.Status) {
 		logger.Info("node_run already terminal; ack no-op", "status", nr.Status)
 		return nr.Status, p.ackOrErr(ctx, d, logger)
+	}
+
+	// Idempotency: if the run was already cancelled (a PEL reclaim
+	// arrived after the gateway issued the cancel), short-circuit
+	// without burning attempts or hitting the executor. The
+	// canceller's "cancelled set" survives until ForgetRun, which
+	// happens at finalisation in OnRunCancel.
+	if p.canceller != nil && p.canceller.IsCancelled(j.RunID) {
+		logger.Info("run already cancelled; ack without processing")
+		// Best-effort persist as cancelled so the row's status doesn't
+		// linger as `pending` after a reclaim.
+		_ = p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
+			Status:        store.NodeCancelled,
+			WorkerID:      p.workerID,
+			ErrorClass:    exec.ClassCancelled,
+			SetFinishedAt: true,
+		})
+		return store.NodeCancelled, p.ackOrErr(ctx, d, logger)
 	}
 
 	// Load run + workflow version + DAG.
@@ -249,9 +281,20 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 		Attempt:   j.Attempt,
 		StartedAt: nr.StartedAt,
 	}
-	execCtx, cancel := context.WithTimeout(ctx, p.nodeTimeout)
+	// Compose the per-attempt timeout on top of the per-run cancel
+	// watch. If the run gets cancelled mid-execute, watchCtx fires,
+	// the timeout child sees it via context-chain propagation, and
+	// the executor's ctx-aware code (action.http's req.Context) tears
+	// down with context.Canceled.
+	runCtx := ctx
+	releaseWatch := func() {}
+	if p.canceller != nil {
+		runCtx, releaseWatch = p.canceller.WatchRun(ctx, j.RunID)
+	}
+	execCtx, cancelTimeout := context.WithTimeout(runCtx, p.nodeTimeout)
 	out, execErr := safeExecute(execCtx, executor, view, inputs)
-	cancel()
+	cancelTimeout()
+	releaseWatch()
 
 	// Reschedule signal (S06-05): executor isn't ready to commit yet
 	// — persist `delayed` + re-enqueue same attempt + ack. Treated as
@@ -259,6 +302,14 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	// classify as an error.
 	if r, ok := exec.AsReschedule(execErr); ok {
 		return p.persistDelayedAndReenqueue(ctx, j, nr, inputJSON, r.Delay, logger, d)
+	}
+
+	// Cancellation (S06-06): the executor stopped because the run was
+	// cancelled. Take the cancel path — mark node cancelled, ask the
+	// dispatcher to finalise the run as cancelled — instead of going
+	// through the regular failure / DLQ flow.
+	if execErr != nil && exec.Classify(execErr) == exec.ClassCancelled {
+		return p.cancelNodeAndFinalize(ctx, j, nr, dg, execErr, append([]byte(nil), inputJSON...), logger, d)
 	}
 
 	dur := p.now().Sub(startedAt)
@@ -292,6 +343,42 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	}
 	logger.Info("node executed", "status", "success", "duration_ms", dur.Milliseconds())
 	return store.NodeSuccess, p.ackOrErr(ctx, d, logger)
+}
+
+// cancelNodeAndFinalize handles the S06-06 cancellation path. The
+// node we just stopped is marked as `cancelled` (NOT failed — the
+// executor didn't choose to fail; the user cancelled the run) and
+// the dispatcher finalises the rest of the run.
+func (p *Processor) cancelNodeAndFinalize(
+	ctx context.Context, j jobs.Job, nr *store.NodeRun, _ *dag.Dag,
+	cause error, inputJSON []byte,
+	logger *slog.Logger, d *queue.Delivery,
+) (string, error) {
+	errMsg := ""
+	if cause != nil {
+		errMsg = cause.Error()
+	}
+	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
+		Status:        store.NodeCancelled,
+		InputJSON:     inputJSON,
+		Error:         errMsg,
+		ErrorClass:    exec.ClassCancelled,
+		WorkerID:      p.workerID,
+		SetFinishedAt: true,
+	}); err != nil {
+		logger.Error("persist cancelled failed", "error", err.Error())
+		return "", err
+	}
+	if err := p.join.OnRunCancel(ctx, j.RunID, cause); err != nil {
+		logger.Error("OnRunCancel failed", "error", err.Error())
+		// Leave delivery in PEL — the cancel will retry via reclaim.
+		return store.NodeCancelled, err
+	}
+	if p.canceller != nil {
+		p.canceller.ForgetRun(j.RunID)
+	}
+	logger.Info("node cancelled")
+	return store.NodeCancelled, p.ackOrErr(ctx, d, logger)
 }
 
 // persistDelayedAndReenqueue handles a *Reschedule from an executor.
@@ -584,7 +671,10 @@ func parentsOf(dg *dag.Dag, childID string) []string {
 }
 
 func isTerminal(s string) bool {
-	return s == store.NodeSuccess || s == store.NodeFailed || s == store.NodeSkipped
+	return s == store.NodeSuccess ||
+		s == store.NodeFailed ||
+		s == store.NodeSkipped ||
+		s == store.NodeCancelled
 }
 
 // safeExecute wraps executor.Execute with panic recovery so a buggy

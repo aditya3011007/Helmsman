@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,6 +23,7 @@ import (
 type DispatcherStorer interface {
 	Storer // UpdateNodeRun + FinishRun (Sprint 4)
 	LoadNodeRuns(ctx context.Context, runID uuid.UUID) ([]*store.NodeRun, error)
+	LoadRun(ctx context.Context, runID uuid.UUID) (*store.Run, error)
 }
 
 // JobProducer is the queue.Producer subset the dispatcher uses.
@@ -216,6 +218,97 @@ func (d *Dispatcher) OnNodeFailure(ctx context.Context, runID uuid.UUID, failedN
 		msg = cause.Error()
 	}
 	return d.store.FinishRun(ctx, runID, store.RunFailed, msg)
+}
+
+// OnRunCancel handles a worker noticing that a run was cancelled (the
+// gateway transitioned runs.status → 'cancelling' and published on
+// helmsman:run:cancel; the worker's subscriber relayed it into the
+// canceller; an in-flight executor returned via context.Canceled).
+//
+// Effect:
+//   - Every pending/running/delayed node_run for this run gets marked
+//     `cancelled` (the runner-cancelled row that triggered this call
+//     is already `cancelled` and stays as-is).
+//   - Pending-parent hash + any delayed-job ZSET entries for this
+//     run are cleared from Redis so nothing else schedules.
+//   - runs.status flips to `cancelled` with the cause string captured
+//     in runs.error.
+//
+// Safe to call multiple times — second + third invocations across
+// peers see runs.status == 'cancelled' and become no-ops. (Sprint 5's
+// FinishRun is also idempotent at the SQL level for the same reason.)
+func (d *Dispatcher) OnRunCancel(ctx context.Context, runID uuid.UUID, cause error) error {
+	r, err := d.store.LoadRun(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("dispatcher: load run for cancel: %w", err)
+	}
+	if r.Status == store.RunCancelled || r.Status == store.RunFailed || r.Status == store.RunSuccess {
+		// Already terminal — nothing to do.
+		return nil
+	}
+
+	nrs, err := d.store.LoadNodeRuns(ctx, runID)
+	if err != nil {
+		return fmt.Errorf("dispatcher: load node_runs for cancel: %w", err)
+	}
+	for _, nr := range nrs {
+		if nr.Status != store.NodePending &&
+			nr.Status != store.NodeRunning &&
+			nr.Status != store.NodeDelayed {
+			continue
+		}
+		if err := d.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
+			Status:        store.NodeCancelled,
+			ErrorClass:    "cancelled",
+			SetFinishedAt: true,
+		}); err != nil {
+			return fmt.Errorf("dispatcher: mark %s cancelled: %w", nr.NodeID, err)
+		}
+	}
+
+	// Clear Redis state for this run: the pending-parent hash + any
+	// delayed-job ZSET entries that would otherwise resurface later.
+	if err := d.rdb.Del(ctx, pendingKey(runID)).Err(); err != nil {
+		return fmt.Errorf("dispatcher: delete pending hash: %w", err)
+	}
+	if err := d.purgeDelayedForRun(ctx, runID); err != nil {
+		return fmt.Errorf("dispatcher: purge delayed ZSET entries: %w", err)
+	}
+
+	msg := "run cancelled"
+	if cause != nil {
+		msg = cause.Error()
+	}
+	return d.store.FinishRun(ctx, runID, store.RunCancelled, msg)
+}
+
+// purgeDelayedForRun scrubs the delayed-jobs ZSET of any entries
+// whose marshaled job carries this runID — cancellation should yank
+// scheduled retries / action.delay re-deliveries that would
+// otherwise wake up after the run is dead.
+//
+// ZSET is small (Sprint 6 is a single-host dev rig). Scan-and-filter
+// is the dumb-and-correct approach; Sprint 11 can swap in a per-run
+// secondary index if cardinality explodes.
+func (d *Dispatcher) purgeDelayedForRun(ctx context.Context, runID uuid.UUID) error {
+	members, err := d.rdb.ZRange(ctx, queue.StreamDelayed, 0, -1).Result()
+	if err != nil {
+		return err
+	}
+	needle := runID.String()
+	var toRemove []any
+	for _, m := range members {
+		// The member is the marshaled jobs.Job JSON; check for the
+		// run_id field. Cheap substring match avoids deserialising
+		// every entry.
+		if strings.Contains(m, needle) {
+			toRemove = append(toRemove, m)
+		}
+	}
+	if len(toRemove) == 0 {
+		return nil
+	}
+	return d.rdb.ZRem(ctx, queue.StreamDelayed, toRemove...).Err()
 }
 
 // maybeFinalizeSuccess checks whether the LATEST attempt of every node

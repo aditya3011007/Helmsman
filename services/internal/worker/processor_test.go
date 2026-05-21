@@ -141,11 +141,12 @@ func (f *fakeStore) InsertRetryNodeRun(_ context.Context, runID uuid.UUID, nodeI
 	return &cp, nil
 }
 
-// fakeJoin records every OnNodeSuccess/OnNodeFailure call.
+// fakeJoin records every OnNodeSuccess / OnNodeFailure / OnRunCancel call.
 type fakeJoin struct {
 	mu        sync.Mutex
 	successes []string
 	failures  []failure
+	cancels   []failure // (run-level "failure" with cause)
 }
 type failure struct {
 	NodeID string
@@ -163,6 +164,13 @@ func (f *fakeJoin) OnNodeFailure(_ context.Context, _ uuid.UUID, failedNodeID st
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.failures = append(f.failures, failure{NodeID: failedNodeID, Cause: cause})
+	return nil
+}
+
+func (f *fakeJoin) OnRunCancel(_ context.Context, runID uuid.UUID, cause error) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels = append(f.cancels, failure{NodeID: runID.String(), Cause: cause})
 	return nil
 }
 

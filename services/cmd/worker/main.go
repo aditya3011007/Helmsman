@@ -130,10 +130,15 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 
 	prod := queue.NewProducer(rdb)
 	disp := runner.NewDispatcher(s, runner.QueueProducerAdapter{P: prod}, rdb)
+	// Canceller fans gateway-emitted run-cancel signals into per-node
+	// execCtx (Sprint 6 / S06-06). Shared across every consumer
+	// goroutine in this worker process.
+	canceller := worker.NewCanceller()
 	proc := worker.New(s, reg, disp, prod, logger, worker.Config{
 		WorkerID:      cfg.ConsumerID, // stamps node_runs.worker_id on every update
 		MaxAttempts:   maxAttemptsFromEnv(),
 		BackoffConfig: backoffConfigFromEnv(),
+		Canceller:     canceller,
 	})
 
 	// Cancellable context drives all goroutines.
@@ -177,6 +182,14 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 	})
 	wg.Add(1)
 	go func() { defer wg.Done(); sched.Run(runCtx) }()
+
+	// One run-cancel subscriber per process — relays gateway cancel
+	// publishes into the canceller (Sprint 6 / S06-06).
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		worker.SubscribeRunCancels(runCtx, rdb, canceller, logger.With("role", "run-cancel-sub"))
+	}()
 
 	logger.Info("worker ready",
 		"version", version.Version,
