@@ -23,6 +23,7 @@ package exec
 import (
 	"errors"
 	"fmt"
+	"time"
 )
 
 // Stable class strings. Persisted on `node_runs.error_class`
@@ -162,6 +163,46 @@ func IsPermanent(err error) bool {
 func IsTransient(err error) bool {
 	var t *TransientError
 	return errors.As(err, &t)
+}
+
+// ─── Reschedule signal ───────────────────────────────────────────────────────
+
+// Reschedule is the sentinel an executor returns through the error
+// slot to say "I'm not done yet — re-deliver me after Delay". It is
+// NOT a failure: the worker processor treats it specially, persists
+// the node_run row as `delayed` (NOT `failed`), and re-enqueues the
+// SAME attempt via Producer.EnqueueAfter.
+//
+// Used by action.delay (S06-05) to implement waits via the
+// delayed-enqueue mechanism rather than blocking a worker goroutine
+// inside time.Sleep. New executors can opt into the pattern by
+// returning a *Reschedule whenever they want to yield the worker
+// without consuming an attempt.
+//
+// Reschedule does NOT consume an attempt — the same `attempt`
+// number is re-delivered.
+type Reschedule struct {
+	Delay time.Duration
+}
+
+// Error reports the duration. Used only by logs / fallbacks; the
+// processor's flow recognises *Reschedule by type, not by message.
+func (r *Reschedule) Error() string {
+	if r == nil {
+		return "reschedule"
+	}
+	return fmt.Sprintf("reschedule after %s", r.Delay)
+}
+
+// AsReschedule reports whether err (or anything wrapped beneath it)
+// is a *Reschedule signal, and returns the underlying pointer when
+// it is. The processor's Process() pivots on this.
+func AsReschedule(err error) (*Reschedule, bool) {
+	var r *Reschedule
+	if errors.As(err, &r) {
+		return r, true
+	}
+	return nil, false
 }
 
 // Classify returns the class string for err. Lookup order:

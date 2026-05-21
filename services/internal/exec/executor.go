@@ -8,15 +8,28 @@ package exec
 
 import (
 	"context"
+	"time"
 )
 
 // NodeView is the slice of a DAG node an executor cares about at run
 // time. Position and edge metadata aren't passed because executors are
 // pure: input → output, no graph traversal.
+//
+// Attempt and StartedAt are populated by the worker processor from the
+// node_runs row before Execute is called. Most executors ignore them.
+// action.delay (Sprint 6 / S06-05) uses StartedAt to decide whether
+// its configured delay has elapsed; retry-aware executors (Sprint 8
+// ai.* nodes that want exotic per-attempt behaviour) can read Attempt.
+//
+// Attempt is always ≥ 1. StartedAt is the time the worker stamped
+// `started_at` on the node_runs row for THIS attempt — non-nil by the
+// time Execute is called.
 type NodeView struct {
-	ID     string
-	Type   string
-	Config map[string]any
+	ID        string
+	Type      string
+	Config    map[string]any
+	Attempt   int
+	StartedAt *time.Time
 }
 
 // Inputs map an upstream node id to that node's resolved Output. The

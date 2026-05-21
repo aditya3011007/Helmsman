@@ -214,16 +214,25 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	}
 	cfgMap, _ := resolved.(map[string]any)
 
-	// Persist running + input.
+	// Persist running + input. SetStartedAt only if the row doesn't
+	// already carry a started_at — preserves the ORIGINAL start time
+	// when an action.delay node (Sprint 6 S06-05) re-enters the
+	// processor for a subsequent slice of its wait. Sets it locally
+	// too so the executor sees the just-stamped time.
+	setStarted := nr.StartedAt == nil
 	inputJSON, _ := json.Marshal(cfgMap)
 	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
 		Status:       store.NodeRunning,
 		InputJSON:    inputJSON,
 		WorkerID:     p.workerID,
-		SetStartedAt: true,
+		SetStartedAt: setStarted,
 	}); err != nil {
 		logger.Error("persist running failed", "error", err.Error())
 		return "", err
+	}
+	if setStarted {
+		nowT := p.now()
+		nr.StartedAt = &nowT
 	}
 
 	// Dispatch to the executor with the per-attempt timeout.
@@ -233,10 +242,24 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 		return p.failPersistAndJoin(ctx, dg, j, nr, perm, inputJSON, logger, d)
 	}
 
-	view := exec.NodeView{ID: node.ID, Type: node.Type, Config: cfgMap}
+	view := exec.NodeView{
+		ID:        node.ID,
+		Type:      node.Type,
+		Config:    cfgMap,
+		Attempt:   j.Attempt,
+		StartedAt: nr.StartedAt,
+	}
 	execCtx, cancel := context.WithTimeout(ctx, p.nodeTimeout)
 	out, execErr := safeExecute(execCtx, executor, view, inputs)
 	cancel()
+
+	// Reschedule signal (S06-05): executor isn't ready to commit yet
+	// — persist `delayed` + re-enqueue same attempt + ack. Treated as
+	// a non-failure: doesn't burn the attempt counter, doesn't
+	// classify as an error.
+	if r, ok := exec.AsReschedule(execErr); ok {
+		return p.persistDelayedAndReenqueue(ctx, j, nr, inputJSON, r.Delay, logger, d)
+	}
 
 	dur := p.now().Sub(startedAt)
 	if execErr != nil {
@@ -269,6 +292,50 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	}
 	logger.Info("node executed", "status", "success", "duration_ms", dur.Milliseconds())
 	return store.NodeSuccess, p.ackOrErr(ctx, d, logger)
+}
+
+// persistDelayedAndReenqueue handles a *Reschedule from an executor.
+//
+//	1. Persist the node_run row as `delayed` (NOT terminal) so the
+//	   next delivery's idempotency check doesn't ack as a no-op.
+//	2. Re-enqueue the SAME (run_id, node_id, attempt) via
+//	   EnqueueAfter(delay) — Reschedule doesn't burn an attempt.
+//	3. Ack the current delivery so this worker can serve other jobs.
+//
+// If anything goes wrong (Postgres write failure, no retry producer
+// configured), we fall back to treating this as a permanent failure
+// so the run terminates instead of hanging in PEL forever.
+func (p *Processor) persistDelayedAndReenqueue(
+	ctx context.Context, j jobs.Job, nr *store.NodeRun, inputJSON []byte,
+	delay time.Duration, logger *slog.Logger, d *queue.Delivery,
+) (string, error) {
+	if p.producer == nil {
+		// No producer means we can't re-enqueue — fall back to failure.
+		perm := exec.Permanentf(exec.ClassConfig, "action.delay node %q: no producer configured to re-enqueue", j.NodeID)
+		return p.failPersistAndJoin(ctx, nil, j, nr, perm, inputJSON, logger, d)
+	}
+	if err := p.store.UpdateNodeRun(ctx, nr.ID, store.UpdateNodeRunParams{
+		Status:    store.NodeDelayed,
+		InputJSON: inputJSON,
+		WorkerID:  p.workerID,
+		// NOT SetFinishedAt — the node isn't terminal.
+		// NOT SetStartedAt — keep the ORIGINAL start time so the next
+		// delivery's executor sees a stable reference for "have I
+		// waited long enough?".
+	}); err != nil {
+		logger.Error("persist delayed failed", "error", err.Error())
+		return "", err
+	}
+	if _, err := p.producer.EnqueueAfter(ctx, jobs.New(j.RunID, j.NodeID, j.Attempt), delay); err != nil {
+		logger.Error("enqueue delayed failed", "error", err.Error(), "delay_ms", delay.Milliseconds())
+		perm := exec.Permanentf(exec.ClassConfig, "action.delay re-enqueue failed: %v", err)
+		return p.failPersistAndJoin(ctx, nil, j, nr, perm, inputJSON, logger, d)
+	}
+	logger.Info("node reschedule",
+		"attempt", j.Attempt,
+		"delay_ms", delay.Milliseconds(),
+	)
+	return store.NodeDelayed, p.ackOrErr(ctx, d, logger)
 }
 
 // fail handles a failure detected BEFORE the executor was even called

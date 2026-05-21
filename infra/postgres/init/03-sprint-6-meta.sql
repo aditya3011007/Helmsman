@@ -19,3 +19,16 @@ ALTER TABLE node_runs
 CREATE INDEX IF NOT EXISTS node_runs_error_class_idx
   ON node_runs (error_class)
   WHERE error_class <> '';
+
+-- Extend the node_runs.status CHECK constraint with the Sprint-6
+-- `delayed` and `cancelled` statuses. Sprint 6 S06-05 (action.delay)
+-- uses `delayed` between re-deliveries; S06-06 uses `cancelled` when
+-- a run is cancelled by the user. Both are non-terminal-running
+-- statuses the worker recognises.
+ALTER TABLE node_runs DROP CONSTRAINT IF EXISTS node_runs_status_check;
+ALTER TABLE node_runs ADD CONSTRAINT node_runs_status_check
+  CHECK (status = ANY (ARRAY[
+    'pending'::text, 'running'::text, 'success'::text,
+    'failed'::text, 'skipped'::text, 'delayed'::text,
+    'cancelled'::text
+  ]));

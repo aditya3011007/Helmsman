@@ -18,12 +18,18 @@ const (
 )
 
 // NodeRun statuses (mirror the CHECK constraint on `node_runs.status`).
+//
+// `delayed` is Sprint 6 / S06-05: action.delay nodes (and any future
+// executor that returns *exec.Reschedule) sit in this status between
+// re-deliveries. The worker treats it as non-terminal — re-delivery
+// resumes execution rather than acking as a no-op.
 const (
 	NodePending = "pending"
 	NodeRunning = "running"
 	NodeSuccess = "success"
 	NodeFailed  = "failed"
 	NodeSkipped = "skipped"
+	NodeDelayed = "delayed"
 )
 
 // Trigger types (mirror `runs.trigger_type` CHECK constraint).
