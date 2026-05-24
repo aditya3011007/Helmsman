@@ -57,13 +57,19 @@ services/                          # Go module: github.com/helmsman/helmsman
 
 | Variable                  | Purpose                                                    | Default  |
 | ------------------------- | ---------------------------------------------------------- | -------- |
-| `DATABASE_URL`            | Postgres DSN (libpq URL). Required.                        | _unset_  |
-| `REDIS_URL`               | Redis DSN. Required.                                       | _unset_  |
-| `WORKER_CONSUMER_ID`      | Fallback consumer id when `--consumer-id` is empty.        | hostname |
-| `JOB_RECLAIM_AFTER_MS`    | XAUTOCLAIM idle threshold for PEL recovery (ADR-014).      | `60000`  |
-| `JOB_MAX_ATTEMPTS`        | Retries-per-(run,node) cap before DLQ (ADR-016).           | `3`      |
-| `WORKER_HEALTH_ADDR`      | `/health` listen address (docker compose healthcheck).     | `:8090`  |
-| `ENGINE_LOG_FORMAT`       | `json` → slog JSON handler; anything else → text.          | `text`   |
+| `DATABASE_URL`             | Postgres DSN (libpq URL). Required.                                                       | _unset_  |
+| `REDIS_URL`                | Redis DSN. Required.                                                                      | _unset_  |
+| `WORKER_CONSUMER_ID`       | Fallback consumer id when `--consumer-id` is empty.                                       | hostname |
+| `JOB_RECLAIM_AFTER_MS`     | XAUTOCLAIM idle threshold for PEL recovery (ADR-014).                                     | `60000`  |
+| `JOB_MAX_ATTEMPTS`         | Retries-per-(run,node) cap before DLQ. Per-node `config.retry.maxAttempts` overrides.     | `3`      |
+| `JOB_BASE_DELAY_MS`        | Sprint 6 / ADR-018 exponential-backoff base. Curve: `min(max, base*2^(attempt-1))*jitter`. | `1000`   |
+| `JOB_MAX_DELAY_MS`         | Backoff cap (wall-clock ceiling on the JITTERED output).                                  | `60000`  |
+| `JOB_JITTER_MIN`           | Lower bound of the jitter window. `min == max` disables jitter.                           | `0.5`    |
+| `JOB_JITTER_MAX`           | Upper bound of the jitter window.                                                         | `1.5`    |
+| `JOB_SCHEDULER_INTERVAL_MS`| How often the delayed-job ZSET drainer ticks (ADR-018 scheduler).                         | `200`    |
+| `JOB_SCHEDULER_BATCH`      | Max members the Lua drain script promotes per tick.                                       | `64`     |
+| `WORKER_HEALTH_ADDR`       | `/health` listen address (docker compose healthcheck).                                    | `:8090`  |
+| `ENGINE_LOG_FORMAT`        | `json` → slog JSON handler; anything else → text.                                         | `text`   |
 
 ## Build & run
 

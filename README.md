@@ -173,7 +173,7 @@ See [PROGRESS.md](.helm/PROGRESS.md) for the full sprint board.
 | 3 — Workflow CRUD + DAG schema | ✅ |
 | 4 — Engine: DAG execution core | ✅ |
 | 5 — Redis queue + worker pool | ✅ |
-| 6 — Parallelism + retries + backoff | ⬜ |
+| 6 — Parallelism + retries + backoff + cancellation | ✅ |
 | 7 — Triggers: webhook + cron | ⬜ |
 | 8 — AI node service (LLM failover) | ⬜ |
 | 9 — Frontend: visual editor | ⬜ |

@@ -124,31 +124,40 @@ the workspace at runtime.
 | `ENGINE_ALLOW_PRIVATE_HTTP` | `true` lets `action.http` call RFC-1918 / loopback (tests).   | `false`  |
 | `HELMSMAN_DAG_SCHEMA_PATH`  | Explicit path to `dag-schema.json` (overrides search list).   | _unset_  |
 
-## Node types supported (Sprint 4)
+## Node types supported
 
-| Type               | Category | Notes                                                            |
-| ------------------ | -------- | ---------------------------------------------------------------- |
-| `trigger.manual`   | trigger  | Passes the CLI/API payload as `payload` to downstream nodes.     |
-| `action.http`      | action   | Real HTTP request. 4xx→permanent, 5xx/network→transient, RFC-1918 guard. |
-| `action.transform` | action   | Resolves a `mapping` object against upstream outputs (templating). |
+| Type               | Category | Notes                                                                                  |
+| ------------------ | -------- | -------------------------------------------------------------------------------------- |
+| `trigger.manual`   | trigger  | Passes the CLI/API payload as `payload` to downstream nodes.                           |
+| `action.http`      | action   | Real HTTP request. 4xx→Permanent.HTTP4xx, 5xx→Transient.HTTP5xx, network→Transient.Network, timeout→Transient.Timeout, cancel→Permanent.Cancelled. RFC-1918 guard. |
+| `action.transform` | action   | Resolves a `mapping` object against upstream outputs (templating).                     |
+| `action.delay`     | action   | Sprint 6. Returns `*exec.Reschedule{Delay}` until `node_runs.started_at + delayMs` has passed (yields the worker via the ZSET; no attempt burned). |
 
 Sprint 8 adds `ai.summarize` / `ai.classify` / `ai.extract` /
 `ai.generate` (via the Python ai-service). Sprint 7 adds
-`trigger.webhook`. Sprint 6 adds `action.delay`. Sprint 11 adds
-`action.template` as the plugin-architecture proof.
+`trigger.webhook`. Sprint 11 adds `action.template` as the
+plugin-architecture proof.
 
-## Error classification (drives Sprint 6's retry policy)
+## Error classification (Sprint 6 / ADR-017)
 
-| Failure                                | Classification | Wrapped in `*exec.PermanentError`? |
-| -------------------------------------- | -------------- | ---------------------------------- |
-| HTTP 4xx response                      | Permanent      | Yes                                |
-| HTTP 5xx response                      | Transient      | No                                 |
-| Network / timeout / context cancelled  | Transient      | No                                 |
-| Missing required config field          | Permanent      | Yes                                |
-| Template references unknown node       | Permanent      | Yes                                |
-| Template path doesn't resolve          | Permanent      | Yes                                |
-| Unsupported scheme / private host      | Permanent      | Yes                                |
-| Unknown node type                      | Permanent      | Yes                                |
+Every executor failure carries one of eight stable class strings,
+persisted on `node_runs.error_class` and routed by the processor's
+retry policy.
+
+| Failure                                       | Class       | Wrapper                |
+| --------------------------------------------- | ----------- | ---------------------- |
+| HTTP 5xx response                             | `http_5xx`  | `*exec.TransientError` |
+| DNS / connection-refused / TLS / read-after-headers | `network`   | `*exec.TransientError` |
+| Per-attempt context deadline exceeded         | `timeout`   | `*exec.TransientError` |
+| Un-classified error returned to processor     | `unknown`   | (bare error; treated as transient by policy) |
+| HTTP 4xx response                             | `http_4xx`  | `*exec.PermanentError` |
+| Missing required config / bad URL / panic     | `config`    | `*exec.PermanentError` |
+| Template references unknown node / bad path   | `template`  | `*exec.PermanentError` |
+| User cancelled run (S06-06)                   | `cancelled` | `*exec.PermanentError` |
+
+The processor's retry branch keys on `IsPermanent(err)`. Sprint 9's UI
+groups runs by `error_class` for forensics; Sprint 11's SigNoz
+dashboards label metrics by the same strings.
 
 ## Why a CLI in Sprint 4?
 
