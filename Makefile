@@ -46,6 +46,11 @@ seed: ## Seed demo user + sample workflow (Sprint 1+)
 	@if [ -x scripts/seed.sh ]; then ./scripts/seed.sh; \
 	else echo "scripts/seed.sh not yet present (lands in Sprint 1)."; fi
 
+.PHONY: migrate
+migrate: ## Apply any infra/postgres/init/*.sql files not yet recorded (Sprint 7+)
+	@if [ -x scripts/apply-pending-migrations.sh ]; then ./scripts/apply-pending-migrations.sh; \
+	else echo "scripts/apply-pending-migrations.sh not present."; fi
+
 # ───────── Quality gates ─────────
 .PHONY: lint
 lint: ## Run linters across all scaffolded services
