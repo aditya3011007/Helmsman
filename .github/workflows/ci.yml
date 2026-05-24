@@ -84,21 +84,84 @@ jobs:
     needs: changes
     if: needs.changes.outputs.gateway == 'true' || needs.changes.outputs.shared == 'true'
     runs-on: ubuntu-latest
+    # Gateway tests exercise live Postgres + Redis (auth + workflow
+    # CRUD + S06-06 cancel publish). Service containers are mapped to
+    # the same host ports services/gateway/tests/setup.ts hardcodes,
+    # so tests don't need CI-specific overrides.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: helmsman
+          POSTGRES_PASSWORD: helmsman_dev_only_change_me
+          POSTGRES_DB: helmsman
+        options: >-
+          --health-cmd "pg_isready -U helmsman -d helmsman"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5433:5432
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6380:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: '20', cache: 'npm', cache-dependency-path: 'services/gateway/package-lock.json' }
-      - name: install + quality gates
-        working-directory: services/gateway
+        with: { node-version: '20', cache: 'npm', cache-dependency-path: 'package-lock.json' }
+      - name: apply postgres schema
+        env:
+          PGPASSWORD: helmsman_dev_only_change_me
         run: |
-          if [ -f package.json ]; then npm ci; fi
-          make lint typecheck test-unit
+          for f in infra/postgres/init/*.sql; do
+            echo "applying $f"
+            psql -h localhost -p 5433 -U helmsman -d helmsman -f "$f"
+          done
+      - name: install + quality gates
+        run: |
+          npm ci
+          npm run build:shared-types
+          make -C services/gateway lint typecheck test-unit
 
   go:
     name: go monorepo (engine + worker)
     needs: changes
     if: needs.changes.outputs.go == 'true' || needs.changes.outputs.shared == 'true'
     runs-on: ubuntu-latest
+    # Sprint 6 / S06-08: live Postgres + Redis so the integration
+    # tests in services/tests/ (parallel branches, retry backoff,
+    # action.delay, run cancel, idempotency, distribution) actually
+    # run in CI instead of skip-on-stack-down. Ports match the
+    # localhost:5433 / localhost:6380 that requireStack hardcodes.
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: helmsman
+          POSTGRES_PASSWORD: helmsman_dev_only_change_me
+          POSTGRES_DB: helmsman
+        options: >-
+          --health-cmd "pg_isready -U helmsman -d helmsman"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+        ports:
+          - 5433:5432
+      redis:
+        image: redis:7-alpine
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 6380:6379
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -114,6 +177,14 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run build:shared-types
+      - name: apply postgres schema (init/*.sql in lex order)
+        env:
+          PGPASSWORD: helmsman_dev_only_change_me
+        run: |
+          for f in infra/postgres/init/*.sql; do
+            echo "applying $f"
+            psql -h localhost -p 5433 -U helmsman -d helmsman -f "$f"
+          done
       - name: install golangci-lint
         uses: golangci/golangci-lint-action@v6
         with: { version: v1.62.0, working-directory: services, args: --timeout=3m }
