@@ -1,4 +1,5 @@
 import { maybeOne, tx } from './query.js';
+import type { Dag } from '@helmsman/shared-types';
 
 /**
  * Sprint 6 / S06-06: thin run query layer for the cancel endpoint.
@@ -44,6 +45,55 @@ export async function getRunForUser(
       WHERE r.id = $1 AND w.user_id = $2`,
     [runId, userId],
   );
+}
+
+/**
+ * Sprint 7 / S07-01: create the run skeleton for a non-CLI trigger
+ * (webhook today; scheduled fire in S07-03). Mirrors the engine-side
+ * store.CreateRun shape: one runs row (status='running', started_at=now())
+ * + one node_runs row per DAG node (status='pending', attempt=1), all
+ * in one tx. The engine's dispatcher consumer (S07-03) will pick up
+ * the run_id from `helmsman:runs:pending` and start the dispatcher
+ * against this skeleton — so the work this function does mirrors what
+ * `engine run <id>` would do, minus the in-process dispatcher.Start.
+ *
+ * trigger_payload is stamped as raw JSON; the worker reads it
+ * verbatim into NodeView.TriggerPayload (S07-02).
+ */
+export interface CreateRunSkeletonParams {
+  workflowId: string;
+  versionId: string;
+  triggerType: 'manual' | 'webhook' | 'schedule';
+  triggerPayload: unknown;
+  dag: Dag;
+}
+
+export async function createRunSkeleton(
+  params: CreateRunSkeletonParams,
+): Promise<{ runId: string }> {
+  return tx(async (client) => {
+    const runRes = await client.query<{ id: string }>(
+      `INSERT INTO runs (workflow_id, version_id, status, trigger_type, started_at, trigger_payload)
+       VALUES ($1, $2, 'running', $3, now(), $4::jsonb)
+       RETURNING id`,
+      [
+        params.workflowId,
+        params.versionId,
+        params.triggerType,
+        JSON.stringify(params.triggerPayload),
+      ],
+    );
+    const runId = runRes.rows[0]!.id;
+
+    for (const node of params.dag.nodes) {
+      await client.query(
+        `INSERT INTO node_runs (run_id, node_id, node_type, status, attempt)
+         VALUES ($1, $2, $3, 'pending', 1)`,
+        [runId, node.id, node.type],
+      );
+    }
+    return { runId };
+  });
 }
 
 /**

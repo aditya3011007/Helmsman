@@ -11,6 +11,8 @@ import { healthRouter } from './routes/health.js';
 import { metricsRouter } from './metrics.js';
 import { workflowsRouter } from './workflows/routes.js';
 import { runsRouter } from './runs/routes.js';
+import { webhooksRouter, workflowWebhooksRouter } from './webhooks/routes.js';
+import { hooksRouter } from './hooks/routes.js';
 import { traceIdMiddleware, TRACE_HEADER } from './middleware/traceId.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 
@@ -42,11 +44,22 @@ export function buildApp(): BuiltApp {
   app.use('/health', healthRouter);
   app.use('/metrics', metricsRouter);
 
+  // /hooks is mounted BEFORE the global IP-scoped rate limiter so it
+  // can apply its own per-token bucket (Sprint 7 / S07-01). A noisy
+  // webhook must not drain the global IP bucket for the rest of the
+  // API.
+  app.use('/hooks', hooksRouter);
+
   // Everything else is rate-limited.
   app.use(rateLimitMiddleware);
 
   app.use('/auth', authRouter);
   app.use('/users', usersRouter);
+  // Owner-scoped webhook CRUD nests under /workflows/:wfId/webhooks so
+  // every handler has the workflow id in scope; flat /webhooks/:id is
+  // for read/update/delete by id.
+  app.use('/workflows/:wfId/webhooks', workflowWebhooksRouter);
+  app.use('/webhooks', webhooksRouter);
   app.use('/workflows', workflowsRouter);
   app.use('/runs', runsRouter);
 

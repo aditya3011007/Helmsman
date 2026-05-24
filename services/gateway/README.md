@@ -49,6 +49,13 @@ Default ports:
 | `DELETE` | `/workflows/:id` | Bearer | Hard delete (CASCADEs versions; 409 if runs exist) |
 | `GET` | `/workflows/:id/versions` | Bearer | Version metadata list (no DAG payload) |
 | `GET` | `/workflows/:id/versions/:n` | Bearer | Specific version with DAG payload |
+| `POST` | `/runs/:id/cancel` | Bearer | Cancel a run (Sprint 6) — 200 / 404 / 409 |
+| `POST` | `/workflows/:wfId/webhooks` | Bearer | Create a webhook for a workflow (Sprint 7) |
+| `GET` | `/workflows/:wfId/webhooks` | Bearer | List webhooks for a workflow |
+| `GET` | `/webhooks/:id` | Bearer | Read one webhook (owner-scoped) |
+| `PATCH` | `/webhooks/:id` | Bearer | Enable / disable: `{enabled: boolean}` |
+| `DELETE` | `/webhooks/:id` | Bearer | Delete a webhook |
+| `POST` | `/hooks/:token` | — (token) | Public trigger; creates a run for the bound workflow with body/headers/query as the trigger payload. 60 req/min per token. |
 | `GET` | `/health` | — | `{status, services:{postgres, redis}}` |
 | `GET` | `/metrics` | — | Prometheus exposition format |
 
