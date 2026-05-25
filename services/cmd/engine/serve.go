@@ -166,6 +166,17 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 			runSchedulerFromPromotions(ctx, elector, scheduler, logger.With("component", "cron"))
 		}()
 
+		// S07-04: schedules:changed subscriber. Runs as long as the
+		// engine process — even when this instance ISN'T the cron
+		// leader, the subscriber stays connected (Refresh is a no-op
+		// on a non-started Scheduler). That way a brand-new
+		// schedule's first fire isn't delayed by a leader transition.
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			cron.RunSchedulesChangedSubscriber(ctx, rdb, scheduler, logger.With("component", "cron"))
+		}()
+
 		logger.Info("engine serve: cron enabled",
 			"instance_id", elector.InstanceID(),
 			"lease_ttl", leaseTTLFromEnv().String())

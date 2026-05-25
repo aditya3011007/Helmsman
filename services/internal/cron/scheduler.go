@@ -76,11 +76,15 @@ type Scheduler struct {
 
 	// Per-schedule goroutine bookkeeping. The wait group tracks
 	// per-schedule goroutines so Stop can block until they've
-	// returned.
+	// returned. rootCtx is the parent context handed to Start; the
+	// pub/sub-driven Refresh uses it to spawn additional per-schedule
+	// goroutines with the same cancellation lifetime as the original
+	// batch.
 	mu      sync.Mutex
 	cancels map[uuid.UUID]context.CancelFunc
 	wg      sync.WaitGroup
 	started atomic.Bool
+	rootCtx context.Context
 }
 
 // NewScheduler constructs a Scheduler. Constructor is cheap; Start
@@ -131,6 +135,9 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	if !s.started.CompareAndSwap(false, true) {
 		return nil
 	}
+	s.mu.Lock()
+	s.rootCtx = ctx
+	s.mu.Unlock()
 	schs, err := s.store.LoadEnabledSchedules(ctx)
 	if err != nil {
 		s.started.Store(false)
@@ -143,6 +150,68 @@ func (s *Scheduler) Start(ctx context.Context) error {
 	return nil
 }
 
+// Refresh re-loads one schedule from Postgres and reconciles the
+// in-process goroutine state accordingly:
+//
+//   - Schedule was deleted (LoadSchedule → ErrNotFound) → cancel +
+//     drop the goroutine.
+//   - Schedule is disabled → cancel + drop.
+//   - Schedule is enabled (new or existing) → cancel any existing
+//     goroutine then spawn a fresh one with the latest cron_expr /
+//     next_fire_at / catchup_policy.
+//
+// Called by the helmsman:schedules:changed subscriber after a
+// gateway-side CRUD operation. Safe to call before Start (no-op).
+// Errors only on truly unexpected store failures — ErrNotFound is
+// handled as the "schedule was deleted" branch above and returns nil.
+func (s *Scheduler) Refresh(ctx context.Context, scheduleID uuid.UUID) error {
+	if !s.started.Load() {
+		return nil
+	}
+	sch, err := s.store.LoadSchedule(ctx, scheduleID)
+	if err != nil {
+		if err == store.ErrNotFound {
+			s.cancelOne(scheduleID)
+			s.logger.Info("refresh: schedule deleted; goroutine cancelled", "schedule_id", scheduleID.String())
+			return nil
+		}
+		return fmt.Errorf("refresh: load schedule %s: %w", scheduleID, err)
+	}
+	if !sch.Enabled {
+		s.cancelOne(scheduleID)
+		s.logger.Info("refresh: schedule disabled; goroutine cancelled", "schedule_id", scheduleID.String())
+		return nil
+	}
+	// Use the same parent context that started the scheduler.
+	// spawnSchedule cancels + replaces any existing per-schedule
+	// goroutine atomically.
+	parent := s.parentCtx()
+	if parent == nil {
+		// Scheduler stopped between started.Load and parentCtx
+		// access; harmless no-op.
+		return nil
+	}
+	s.spawnSchedule(parent, sch)
+	s.logger.Info("refresh: schedule (re)started", "schedule_id", scheduleID.String(),
+		"cron", sch.CronExpr, "policy", sch.CatchupPolicy)
+	return nil
+}
+
+func (s *Scheduler) cancelOne(id uuid.UUID) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cancel, ok := s.cancels[id]; ok {
+		cancel()
+		delete(s.cancels, id)
+	}
+}
+
+func (s *Scheduler) parentCtx() context.Context {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.rootCtx
+}
+
 // Stop cancels all per-schedule goroutines and blocks until they've
 // returned. Safe to call from any goroutine. Idempotent.
 func (s *Scheduler) Stop() {
@@ -152,6 +221,7 @@ func (s *Scheduler) Stop() {
 	s.mu.Lock()
 	cancels := s.cancels
 	s.cancels = make(map[uuid.UUID]context.CancelFunc)
+	s.rootCtx = nil
 	s.mu.Unlock()
 	for _, cancel := range cancels {
 		cancel()

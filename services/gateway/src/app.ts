@@ -13,6 +13,7 @@ import { workflowsRouter } from './workflows/routes.js';
 import { runsRouter } from './runs/routes.js';
 import { webhooksRouter, workflowWebhooksRouter } from './webhooks/routes.js';
 import { hooksRouter } from './hooks/routes.js';
+import { schedulesRouter, workflowSchedulesRouter } from './schedules/routes.js';
 import { traceIdMiddleware, TRACE_HEADER } from './middleware/traceId.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
 
@@ -57,9 +58,11 @@ export function buildApp(): BuiltApp {
   app.use('/users', usersRouter);
   // Owner-scoped webhook CRUD nests under /workflows/:wfId/webhooks so
   // every handler has the workflow id in scope; flat /webhooks/:id is
-  // for read/update/delete by id.
+  // for read/update/delete by id. Same pattern for schedules.
   app.use('/workflows/:wfId/webhooks', workflowWebhooksRouter);
   app.use('/webhooks', webhooksRouter);
+  app.use('/workflows/:wfId/schedules', workflowSchedulesRouter);
+  app.use('/schedules', schedulesRouter);
   app.use('/workflows', workflowsRouter);
   app.use('/runs', runsRouter);
 
