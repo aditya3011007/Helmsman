@@ -29,6 +29,13 @@ const (
 	// marshaled jobs.Job bytes the main stream would carry. Drained
 	// into StreamJobs by Scheduler (S06-02 / ADR-018).
 	StreamDelayed = "helmsman:jobs:delayed"
+	// RunsPendingList is the LIST that triggered run skeletons get
+	// RPUSHed onto. Gateway-side: src/hooks/routes.ts and (Sprint 7
+	// S07-04) src/schedules/routes.ts. Engine-side: the dispatcher
+	// consumer in cmd/engine/serve.go (S07-03) BLPOPs from this
+	// list and calls dispatcher.Start against each run skeleton.
+	// Stable string — part of the gateway↔engine contract.
+	RunsPendingList = "helmsman:runs:pending"
 )
 
 // Field name under which the JSON-encoded jobs.Job rides. Redis Streams
@@ -112,6 +119,15 @@ type Producer struct {
 
 // NewProducer wraps an open *redis.Client.
 func NewProducer(rdb *redis.Client) *Producer { return &Producer{rdb: rdb} }
+
+// EnqueuePendingRun RPUSHes a run id onto the RunsPendingList for the
+// engine dispatcher consumer (Sprint 7 / S07-03 cmd/engine/serve.go)
+// to BLPOP. Both webhook-triggered runs (gateway src/hooks/routes.ts)
+// and scheduled fires (internal/cron Scheduler) use this same list →
+// single dispatch path. Returns the post-push list length.
+func (p *Producer) EnqueuePendingRun(ctx context.Context, runID string) (int64, error) {
+	return p.rdb.RPush(ctx, RunsPendingList, runID).Result()
+}
 
 // Enqueue serializes j and XADDs it to StreamJobs. Returns the
 // generated message ID.
