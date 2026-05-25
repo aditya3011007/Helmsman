@@ -195,36 +195,64 @@ services:
       retries: 5
       start_period: 30s
 
-  # ─────────────────────── Engine (Go DAG dispatcher CLI) ────────────
-  # The engine remains an on-demand CLI even after Sprint 5's distributed
-  # rewrite — `engine run <workflowID>` enqueues root jobs to the
-  # Redis-Streams queue (helmsman:jobs), then polls Postgres until the
-  # run terminates. The `tools` profile keeps it out of
-  # `docker compose up`; invoke explicitly:
+  # ─────────────────────── Engine (Go) — two modes ───────────────────
+  # Sprint 7 / S07-03: the engine now ships TWO modes from the same
+  # image:
   #
-  #   docker compose --profile tools build engine
-  #   docker compose run --rm engine version
-  #   docker compose run --rm engine run <workflowID>
+  #  1. `engine` (this service) runs `engine serve` — a long-lived
+  #     daemon that hosts the cron-leader-elected scheduler + the
+  #     dispatcher consumer (BLPOP helmsman:runs:pending). Brought up
+  #     by `docker compose up` like any other service.
   #
-  # Long-running daemon mode (engine serve) lands in Sprint 7 (cron +
-  # webhook).
+  #  2. `engine-tools` (profile-gated) is the on-demand CLI for ad-hoc
+  #     `engine run <workflowID>` and `engine dlq inspect` invocations.
+  #     Same image, different command, no healthcheck. Invoke:
+  #       docker compose run --rm engine-tools run <workflowID>
+  #       docker compose run --rm engine-tools dlq inspect
+  #
+  # Healthcheck targets /health on :8091 (mirrors the worker on :8090).
   engine:
-    profiles: [tools]
     build:
       context: ./
       dockerfile: services/cmd/engine/Dockerfile
     image: helmsman/engine:dev
     container_name: helmsman-engine
+    command: ["serve"]
     environment:
       DATABASE_URL: postgresql://${POSTGRES_USER:-helmsman}:${POSTGRES_PASSWORD:-helmsman_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-helmsman}
       REDIS_URL: redis://redis:6379/0
       ENGINE_LOG_FORMAT: ${ENGINE_LOG_FORMAT:-json}
       ENGINE_ALLOW_PRIVATE_HTTP: ${ENGINE_ALLOW_PRIVATE_HTTP:-false}
+      ENGINE_SERVE_HEALTH_ADDR: ":8091"
+      ENGINE_CRON_ENABLED: ${ENGINE_CRON_ENABLED:-true}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8091/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s
+
+  # On-demand engine CLI — same image, different command, no health
+  # probe. The `tools` profile keeps it out of `docker compose up`.
+  engine-tools:
+    profiles: [tools]
+    image: helmsman/engine:dev
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-helmsman}:${POSTGRES_PASSWORD:-helmsman_dev_only_change_me}@postgres:5432/${POSTGRES_DB:-helmsman}
+      REDIS_URL: redis://redis:6379/0
+      ENGINE_LOG_FORMAT: ${ENGINE_LOG_FORMAT:-json}
+      ENGINE_ALLOW_PRIVATE_HTTP: ${ENGINE_ALLOW_PRIVATE_HTTP:-false}
     networks: [helmsman]
 
   # ─────────────────────── Worker (Go job consumer) ──────────────────
