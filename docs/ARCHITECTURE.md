@@ -25,16 +25,42 @@ The interesting parts are all in the engine layer: topological scheduling, paral
 
 ## 3. Data flow
 
+### 3.1 Trigger taxonomy (Sprint 7)
+
+Three trigger paths converge on a single dispatch pipeline:
+
+- **manual** — `engine run <workflowID>` CLI (Sprint 4) creates the
+  run skeleton in-process and starts the dispatcher inline.
+- **webhook** — `POST /hooks/:token` on the gateway (Sprint 7 /
+  S07-01). The path token (32-char base64url, ~190 bits) IS the
+  auth. The gateway creates the run skeleton with
+  `trigger_payload = {body, headers, query}` and `RPUSH`es the run
+  id onto `helmsman:runs:pending`.
+- **schedule** — the cron scheduler inside `engine serve` (Sprint
+  7 / S07-03). On each due `next_fire_at`, the leader-elected
+  scheduler issues a SQL CAS (ADR-022) and, on win, creates the
+  run skeleton with `trigger_payload = {scheduled_at, schedule_id,
+  cron_expr}` and `RPUSH`es onto the same list.
+
+The **`engine serve`** daemon's dispatcher consumer drains
+`helmsman:runs:pending` via `BLPOP` and hands each run to
+`runner.Dispatcher.Start`. **One dispatch path for all triggers.**
+
+### 3.2 Per-run flow
+
 ```
 User edits a workflow in the React Flow canvas
         │  (saved as DAG JSON via gateway)
         ▼
    Postgres ── workflows / workflow_versions / users
         │
-A trigger fires (manual button / inbound webhook / cron tick)
+A trigger fires (manual CLI / inbound webhook / cron tick)
+   → run skeleton (runs + node_runs) created in one tx
+   → run_id RPUSHed onto helmsman:runs:pending  (webhook + cron)
         ▼
-engine: validate DAG → topological sort → create `runs` row →
-        enqueue all root-level ready nodes to Redis Streams
+engine serve · dispatcher consumer:
+   BLPOP helmsman:runs:pending → LoadRun → ParseAndValidate →
+   LoadNodeRuns → Dispatcher.Start (enqueues root-ready nodes)
         ▼
 worker pool (N Go workers, single consumer group):
    pull node job → execute via the node-type executor:
@@ -107,9 +133,23 @@ node_runs(id, run_id, node_id, node_type, status,
   -- One row per (run, node, attempt). Unique key supports
   -- exactly-once semantics on retry/redelivery.
 
-schedules(id, workflow_id, cron_expr, enabled, next_fire_at)
+runs.trigger_payload jsonb  -- Sprint 7. Webhook stamps
+                              -- {body, headers, query}; schedule
+                              -- stamps {scheduled_at, schedule_id,
+                              -- cron_expr}; manual leaves null.
 
-webhooks(id, workflow_id, path_token, enabled)
+schedules(id, workflow_id, cron_expr, enabled, next_fire_at,
+          last_fire_at, catchup_policy)
+  -- Sprint 7 / ADR-021: catchup_policy ∈ {skip_missed, run_once}.
+  -- last_fire_at distinguishes "ran late then bounced" from
+  -- "never ran" for the run_once policy. ADR-022 uses
+  -- next_fire_at as the SQL-CAS column that makes the cron
+  -- scheduler exactly-once even during split-brain windows.
+
+webhooks(id, workflow_id, path_token, enabled,
+         created_at, last_triggered_at)
+  -- Sprint 7. created_at backs list ordering;
+  -- last_triggered_at powers the "webhook health" UI in Sprint 9+.
 
 credentials(id, user_id, name, type, encrypted_value)
   -- AES-GCM encryption at rest (Sprint 11).
@@ -153,6 +193,7 @@ The DAG is the canonical contract between the frontend (React Flow), the gateway
 - **Action.delay (Sprint 6 / ADR-019):** the `action.delay` executor yields the worker via `*exec.Reschedule{Delay}` returned through the error slot. The processor stamps the row `delayed`, re-enqueues the SAME attempt via EnqueueAfter, and acks — no attempt burned. On re-delivery the executor reads `node_runs.started_at` from `NodeView.StartedAt`; if `now - started >= delayMs` it returns success.
 - **Dead-letter:** Permanent failures + max-attempts-exhausted messages land on `helmsman:jobs:dlq` with a reason field; `engine dlq inspect` reads them.
 - **First-failure handling:** the dispatcher's `OnNodeFailure` marks every still-pending node_run as `skipped`, deletes the pending-parent hash, and finalizes `runs.status = failed` with the offending node's error captured in `runs.error`.
+- **Cron scheduler (Sprint 7 / ADR-021 + ADR-022):** the `engine serve` daemon hosts a Redis-leased leader-election loop (`helmsman:cron:leader`, 10s TTL, 3s renew via Lua CAS) gating a per-schedule goroutine pool. Each goroutine sleeps until its `next_fire_at`, then issues a SQL compare-and-set on `schedules.next_fire_at` — Postgres serialises concurrent UPDATEs, so even if two engines briefly believe they're leader during a network partition, exactly one fire is created per `(schedule_id, next_fire_at)` tuple. **Postgres is the source of truth for fire ordering; the Redis lease is the contention-reduction optimisation.** Catch-up policy (ADR-021) is per-schedule: `skip_missed` (default) advances `next_fire_at = cron.Next(now)` and drops missed fires on engine boot; `run_once` fires exactly ONE catch-up if `last_fire_at < next_fire_at`. Unbounded backfill is rejected for v1. Gateway-side schedule CRUD publishes on `helmsman:schedules:changed`; the engine subscribes and calls `Scheduler.Refresh(id)` which cancel-and-respawns the per-schedule goroutine — sub-second latency from create-or-toggle to scheduler-state.
 - **Cancellation (Sprint 6 / ADR-020):** `POST /runs/:id/cancel` compare-and-sets `runs.status` → `cancelling` and PUBLISHes the run UUID on the redis channel `helmsman:run:cancel`. Every worker process runs a `SubscribeRunCancels` goroutine that relays the signal into a per-process `Canceller`, which fans cancellation to every in-flight `WatchRun(parent, runID)` context. Ctx-aware executors (`action.http`) abort with `context.Canceled`, classified as `Permanent.Cancelled`, routed into `cancelNodeAndFinalize` — the node row becomes `cancelled` (NOT `failed`), and `Dispatcher.OnRunCancel` marks every pending/running/delayed node `cancelled`, purges the delayed-jobs ZSET of entries for the run, and sets `runs.status` → `cancelled`. End-to-end verified at 80–107 ms wall-clock by `services/tests/cancel_test.go` (3 stable runs).
 
 ## 8. Plugin architecture
