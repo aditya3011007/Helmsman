@@ -24,12 +24,22 @@ import (
 // Attempt is always ≥ 1. StartedAt is the time the worker stamped
 // `started_at` on the node_runs row for THIS attempt — non-nil by the
 // time Execute is called.
+//
+// TriggerPayload (Sprint 7 / S07-02) is the decoded `runs.trigger_payload`
+// for the parent run. The trigger.webhook / trigger.manual executors
+// read it as their node output; non-trigger executors ignore it. nil
+// means SQL NULL (legacy CLI runs); a non-nil interface wrapping a
+// nil concrete value is impossible because the processor only sets
+// this when the bytes are non-nil. trigger.manual specifically falls
+// back to its constructor binding when this field is nil — preserves
+// the Sprint-4 `engine run --input ...` semantics for back-compat.
 type NodeView struct {
-	ID        string
-	Type      string
-	Config    map[string]any
-	Attempt   int
-	StartedAt *time.Time
+	ID             string
+	Type           string
+	Config         map[string]any
+	Attempt        int
+	StartedAt      *time.Time
+	TriggerPayload any
 }
 
 // Inputs map an upstream node id to that node's resolved Output. The

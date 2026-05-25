@@ -10,6 +10,7 @@ package exec
 // internal/exec/runner.go (S04-08).
 func RegisterBuiltins(r *Registry, triggerPayload any) {
 	r.Register("trigger.manual", NewTriggerManual(triggerPayload))
+	r.Register("trigger.webhook", NewTriggerWebhook())
 	r.Register("action.http", NewActionHTTP(nil))
 	r.Register("action.transform", NewActionTransform())
 	r.Register("action.delay", NewActionDelay())

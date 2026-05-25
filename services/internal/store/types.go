@@ -62,6 +62,17 @@ type Run struct {
 	StartedAt   *time.Time
 	FinishedAt  *time.Time
 	Error       string // empty when no error
+	// TriggerPayload is the inbound trigger data carried on the run.
+	// Sprint 7: gateway POST /hooks/:token stamps {body, headers, query};
+	// Sprint 7 / S07-03 cron stamps {scheduled_at, schedule_id,
+	// cron_expr}; CLI `engine run --input ...` leaves it nil (the
+	// trigger.manual executor falls back to its constructor binding).
+	//
+	// Stored as raw jsonb bytes (or nil for SQL NULL). The worker
+	// processor json.Unmarshals once per job into the typed slot on
+	// exec.NodeView.TriggerPayload — trigger.* executors consume the
+	// decoded value, not the bytes.
+	TriggerPayload []byte
 }
 
 // NodeRun is one (run, node, attempt) tuple. The (run_id, node_id, attempt)
@@ -94,11 +105,14 @@ type NodeRun struct {
 // CreateRunParams is the input to Store.CreateRun. Nodes is the
 // already-validated *dag.Dag node slice rendered down to (id, type) tuples
 // so internal/store doesn't import internal/dag (one-way dependency).
+//
+// TriggerPayload (Sprint 7) is optional raw jsonb bytes; nil → SQL NULL.
 type CreateRunParams struct {
-	WorkflowID  uuid.UUID
-	VersionID   uuid.UUID
-	TriggerType string
-	Nodes       []NodeSpec
+	WorkflowID     uuid.UUID
+	VersionID      uuid.UUID
+	TriggerType    string
+	TriggerPayload []byte
+	Nodes          []NodeSpec
 }
 
 // NodeSpec is the minimal description of a node required to seed a

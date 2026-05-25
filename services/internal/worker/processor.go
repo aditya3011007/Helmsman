@@ -274,12 +274,28 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 		return p.failPersistAndJoin(ctx, dg, j, nr, perm, inputJSON, logger, d)
 	}
 
+	// Sprint 7 / S07-02: decode the run-level trigger payload once for
+	// this job and thread the typed value into NodeView. trigger.* nodes
+	// surface it as their output; non-trigger executors ignore it. A nil
+	// run.TriggerPayload (legacy `engine run --input ...` CLI path)
+	// stays nil here and trigger.manual falls back to its constructor
+	// binding. Decode errors are non-fatal — we log + carry on with a
+	// nil payload so a corrupt jsonb byte can't black-hole the run.
+	var triggerPayload any
+	if len(run.TriggerPayload) > 0 {
+		if err := json.Unmarshal(run.TriggerPayload, &triggerPayload); err != nil {
+			logger.Warn("trigger_payload unmarshal failed; proceeding with nil", "error", err.Error())
+			triggerPayload = nil
+		}
+	}
+
 	view := exec.NodeView{
-		ID:        node.ID,
-		Type:      node.Type,
-		Config:    cfgMap,
-		Attempt:   j.Attempt,
-		StartedAt: nr.StartedAt,
+		ID:             node.ID,
+		Type:           node.Type,
+		Config:         cfgMap,
+		Attempt:        j.Attempt,
+		StartedAt:      nr.StartedAt,
+		TriggerPayload: triggerPayload,
 	}
 	// Compose the per-attempt timeout on top of the per-run cancel
 	// watch. If the run gets cancelled mid-execute, watchCtx fires,

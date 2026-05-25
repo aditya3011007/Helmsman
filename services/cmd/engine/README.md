@@ -128,15 +128,15 @@ the workspace at runtime.
 
 | Type               | Category | Notes                                                                                  |
 | ------------------ | -------- | -------------------------------------------------------------------------------------- |
-| `trigger.manual`   | trigger  | Passes the CLI/API payload as `payload` to downstream nodes.                           |
+| `trigger.manual`   | trigger  | Passes the CLI/API payload as `payload`. Sprint 7: prefers `NodeView.TriggerPayload` (sourced from `runs.trigger_payload`) when non-nil; falls back to the constructor-bound value for the `engine run --input ...` CLI path. |
+| `trigger.webhook`  | trigger  | Sprint 7. Surfaces the gateway-built webhook payload as `{body, headers, query}`. Reads `NodeView.TriggerPayload`; gracefully produces the canonical 3-key shape with empty defaults when the payload is nil or non-object. |
 | `action.http`      | action   | Real HTTP request. 4xx→Permanent.HTTP4xx, 5xx→Transient.HTTP5xx, network→Transient.Network, timeout→Transient.Timeout, cancel→Permanent.Cancelled. RFC-1918 guard. |
 | `action.transform` | action   | Resolves a `mapping` object against upstream outputs (templating).                     |
 | `action.delay`     | action   | Sprint 6. Returns `*exec.Reschedule{Delay}` until `node_runs.started_at + delayMs` has passed (yields the worker via the ZSET; no attempt burned). |
 
 Sprint 8 adds `ai.summarize` / `ai.classify` / `ai.extract` /
-`ai.generate` (via the Python ai-service). Sprint 7 adds
-`trigger.webhook`. Sprint 11 adds `action.template` as the
-plugin-architecture proof.
+`ai.generate` (via the Python ai-service). Sprint 11 adds
+`action.template` as the plugin-architecture proof.
 
 ## Error classification (Sprint 6 / ADR-017)
 

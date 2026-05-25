@@ -84,6 +84,76 @@ func TestLoadWorkflowVersion_NotFound(t *testing.T) {
 	}
 }
 
+// Sprint 7 / S07-02 — runs.trigger_payload round-trips through
+// CreateRun + LoadRun. Nil payload remains SQL NULL on the row;
+// non-nil bytes are JSON-decodable by the worker processor.
+func TestCreateRun_TriggerPayloadRoundTrip(t *testing.T) {
+	s := requireStore(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		payload []byte
+		wantNil bool
+	}{
+		{"nil payload becomes SQL NULL", nil, true},
+		{"empty bytes also become SQL NULL", []byte{}, true},
+		{
+			"object payload round-trips verbatim",
+			[]byte(`{"body":{"foo":"bar"},"headers":{"x":"y"},"query":{}}`),
+			false,
+		},
+		{"scalar payload round-trips", []byte(`"raw-string"`), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			run, _, err := s.CreateRun(ctx, store.CreateRunParams{
+				WorkflowID:     seedWorkflowID,
+				VersionID:      seedVersionID,
+				TriggerType:    store.TriggerWebhook,
+				TriggerPayload: tc.payload,
+				Nodes:          []store.NodeSpec{{ID: "n1", Type: "trigger.webhook"}},
+			})
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			t.Cleanup(func() {
+				_, _ = s.DB().ExecContext(context.Background(), `DELETE FROM runs WHERE id = $1`, run.ID)
+			})
+
+			loaded, err := s.LoadRun(ctx, run.ID)
+			if err != nil {
+				t.Fatalf("load: %v", err)
+			}
+			if tc.wantNil {
+				if len(loaded.TriggerPayload) != 0 {
+					t.Errorf("expected nil/empty, got %q", string(loaded.TriggerPayload))
+				}
+				return
+			}
+			// Compare semantically — Postgres jsonb may reorder keys
+			// or normalise whitespace.
+			var got, want any
+			if err := json.Unmarshal(loaded.TriggerPayload, &got); err != nil {
+				t.Fatalf("unmarshal loaded: %v (raw=%q)", err, string(loaded.TriggerPayload))
+			}
+			if err := json.Unmarshal(tc.payload, &want); err != nil {
+				t.Fatalf("unmarshal want: %v", err)
+			}
+			if !jsonEqual(got, want) {
+				t.Errorf("payload mismatch: got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+// jsonEqual compares two json.Unmarshaled values structurally.
+func jsonEqual(a, b any) bool {
+	aBytes, _ := json.Marshal(a)
+	bBytes, _ := json.Marshal(b)
+	return string(aBytes) == string(bBytes)
+}
+
 func TestCreateRun_SeedsAllPendingNodes(t *testing.T) {
 	s := requireStore(t)
 	ctx := context.Background()

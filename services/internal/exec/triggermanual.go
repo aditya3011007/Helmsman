@@ -24,6 +24,17 @@ func NewTriggerManual(payload any) *TriggerManual {
 
 // Execute returns the bound payload under the `payload` key. The trigger
 // node has no upstream parents — inputs is always empty.
-func (t *TriggerManual) Execute(_ context.Context, _ NodeView, _ Inputs) (Output, error) {
+//
+// Sprint 7 (S07-02): prefer NodeView.TriggerPayload (sourced from
+// runs.trigger_payload by the worker processor) when non-nil. This is
+// the path that matters for any non-CLI trigger — webhook today,
+// scheduled fires in S07-03. The constructor-bound `t.Payload`
+// fallback preserves the Sprint-4 in-process / CLI semantics for
+// `engine run --input ...` where the payload travels via process
+// state, not the database row.
+func (t *TriggerManual) Execute(_ context.Context, view NodeView, _ Inputs) (Output, error) {
+	if view.TriggerPayload != nil {
+		return Output{"payload": view.TriggerPayload}, nil
+	}
 	return Output{"payload": t.Payload}, nil
 }

@@ -71,16 +71,21 @@ func (s *Store) CreateRun(ctx context.Context, params CreateRunParams) (*Run, []
 	}()
 
 	run := &Run{
-		WorkflowID:  params.WorkflowID,
-		VersionID:   params.VersionID,
-		Status:      RunRunning,
-		TriggerType: params.TriggerType,
+		WorkflowID:     params.WorkflowID,
+		VersionID:      params.VersionID,
+		Status:         RunRunning,
+		TriggerType:    params.TriggerType,
+		TriggerPayload: params.TriggerPayload,
 	}
+	// nullableJSON below coerces empty / nil bytes to a typed NULL so
+	// the column is genuinely NULL when no trigger payload is supplied
+	// (the trigger.manual CLI path), rather than the literal jsonb 'null'.
 	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO runs (workflow_id, version_id, status, trigger_type, started_at)
-		VALUES ($1, $2, $3, $4, now())
+		INSERT INTO runs (workflow_id, version_id, status, trigger_type, started_at, trigger_payload)
+		VALUES ($1, $2, $3, $4, now(), $5::jsonb)
 		RETURNING id, started_at`,
 		run.WorkflowID, run.VersionID, run.Status, run.TriggerType,
+		nullableJSON(params.TriggerPayload),
 	).Scan(&run.ID, &run.StartedAt); err != nil {
 		return nil, nil, fmt.Errorf("store: insert run: %w", err)
 	}
@@ -311,12 +316,17 @@ func (s *Store) GetNodeRun(ctx context.Context, runID uuid.UUID, nodeID string, 
 func (s *Store) LoadRun(ctx context.Context, runID uuid.UUID) (*Run, error) {
 	r := &Run{}
 	var errStr sql.NullString
+	// trigger_payload is jsonb (nullable). Scanned into []byte through
+	// a sql.RawBytes-style temporary: nil bytes (SQL NULL) stay nil on
+	// the struct so callers can distinguish "no payload" from "empty
+	// object payload" cheaply.
+	var payload []byte
 	err := s.db.QueryRowContext(ctx, `
 		SELECT id, workflow_id, version_id, status, trigger_type,
-		       started_at, finished_at, COALESCE(error, '')
+		       started_at, finished_at, COALESCE(error, ''), trigger_payload
 		  FROM runs WHERE id = $1`, runID).Scan(
 		&r.ID, &r.WorkflowID, &r.VersionID, &r.Status, &r.TriggerType,
-		&r.StartedAt, &r.FinishedAt, &errStr,
+		&r.StartedAt, &r.FinishedAt, &errStr, &payload,
 	)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
@@ -327,6 +337,7 @@ func (s *Store) LoadRun(ctx context.Context, runID uuid.UUID) (*Run, error) {
 	if errStr.Valid {
 		r.Error = errStr.String
 	}
+	r.TriggerPayload = payload
 	return r, nil
 }
 
