@@ -52,7 +52,7 @@ services:
     image: redis:7-alpine
     container_name: helmsman-redis
     restart: unless-stopped
-    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--databases", "32"]
     ports:
       # Host 6380 → container 6379 (avoids collision with a local Redis on the host).
       - "${REDIS_PORT:-6380}:6379"
