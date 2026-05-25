@@ -20,6 +20,9 @@ Usage:
 Subcommands:
   run <workflowID>      Execute a workflow end-to-end against Postgres.
                         Flags: --version N --trigger manual|webhook|schedule --input <json|@file>
+  serve                 Long-lived daemon: dispatcher consumer + (Sprint 7)
+                        cron-leader + scheduler. /health on :8091.
+                        Flags: --no-cron
   dlq inspect           List recent dead-letter entries (Sprint 5+).
                         Flags: --limit N
   version               Print build version, commit, and date.
@@ -48,6 +51,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "run":
 		return runCmd(args[1:], stdout, stderr)
+	case "serve":
+		return serveCmd(args[1:], stdout, stderr)
 	case "dlq":
 		return dlqCmd(args[1:], stdout, stderr)
 	default:

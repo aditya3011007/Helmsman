@@ -45,6 +45,32 @@ func (s *Store) LoadWorkflowVersion(ctx context.Context, workflowID uuid.UUID, v
 	return &wv, nil
 }
 
+// LoadWorkflowVersionByID fetches a specific version by its UUID. Used
+// by the Sprint-7 engine `serve` dispatcher consumer which has the
+// run's VersionID in hand and needs the corresponding DAG without
+// re-deriving the version number.
+//
+// Returns ErrNotFound when the id isn't present.
+func (s *Store) LoadWorkflowVersionByID(ctx context.Context, versionID uuid.UUID) (*WorkflowVersion, error) {
+	var (
+		wv      WorkflowVersion
+		dagJSON []byte
+	)
+	err := s.db.QueryRowContext(ctx, `
+		SELECT id, workflow_id, version, dag_json, created_at
+		  FROM workflow_versions
+		 WHERE id = $1`, versionID).
+		Scan(&wv.ID, &wv.WorkflowID, &wv.Version, &dagJSON, &wv.CreatedAt)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		return nil, ErrNotFound
+	case err != nil:
+		return nil, fmt.Errorf("store: load workflow version by id: %w", err)
+	}
+	wv.DagJSON = dagJSON
+	return &wv, nil
+}
+
 // CreateRun atomically inserts one runs row (status=running, started_at=now)
 // + one node_runs row per Nodes entry (status=pending, attempt=1). Returns
 // the created Run + the seeded NodeRuns in the same order as params.Nodes.
