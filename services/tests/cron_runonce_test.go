@@ -35,7 +35,7 @@ import (
 
 func TestCron_RunOnce_FiresExactlyOnceAcrossRestarts(t *testing.T) {
 	pointSchemaAt(t)
-	s, rdb := requireStack(t, 16)
+	s, rdb := requireStack(t, 1)
 
 	dagJSON := `{
       "nodes": [

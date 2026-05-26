@@ -62,6 +62,16 @@ func waitFor(timeout time.Duration, fn func() bool) bool {
 	return fn()
 }
 
+// Sprint 7 / S07-07 — Elector.InstanceID is exposed for telemetry +
+// /health; exercise it so coverage reflects the surface.
+func TestElector_InstanceIDReturnsConstructorValue(t *testing.T) {
+	rdb, _ := newMiniredisClient(t)
+	e := newElector(t, rdb, "node-id-exposed")
+	if got := e.InstanceID(); got != "node-id-exposed" {
+		t.Errorf("InstanceID = %q, want node-id-exposed", got)
+	}
+}
+
 func TestElector_AcquiresLeaseFromEmpty(t *testing.T) {
 	rdb, mr := newMiniredisClient(t)
 	e := newElector(t, rdb, "node-a")

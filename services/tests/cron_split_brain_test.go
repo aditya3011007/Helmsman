@@ -28,7 +28,7 @@ import (
 
 func TestCron_TwoElectors_OnlyOneIsLeader(t *testing.T) {
 	pointSchemaAt(t)
-	_, rdb := requireStack(t, 17)
+	_, rdb := requireStack(t, 2)
 
 	// Make sure no stale lease from previous tests pollutes the run.
 	if err := rdb.Del(context.Background(), cron.LeaderKey).Err(); err != nil {
@@ -91,7 +91,7 @@ func TestCron_TwoElectors_OnlyOneIsLeader(t *testing.T) {
 
 func TestCron_SplitBrain_SQLCASPreventsDoubleFire(t *testing.T) {
 	pointSchemaAt(t)
-	s, rdb := requireStack(t, 18)
+	s, rdb := requireStack(t, 3)
 
 	if err := rdb.Del(context.Background(), cron.LeaderKey).Err(); err != nil {
 		t.Fatalf("del leader key: %v", err)
