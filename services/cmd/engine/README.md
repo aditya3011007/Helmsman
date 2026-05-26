@@ -115,14 +115,47 @@ The image bakes the shared-types JSON Schema artifact in at
 `/opt/shared-types/dist/dag-schema.json` so the parser doesn't need
 the workspace at runtime.
 
+## Subcommands (Sprint 7)
+
+The engine ships two modes from the same binary:
+
+  • **`engine run <workflowID>`** — one-shot CLI. Dispatches the
+    workflow and polls `runs.status` until terminal. Exits with the
+    run's outcome (0 success / 1 node failure / 2 operational).
+  • **`engine serve`** — long-lived daemon (Sprint 7 / S07-03). Hosts:
+      - **DispatcherConsumer** — `BLPOP helmsman:runs:pending` loop;
+        drains webhook-triggered + scheduled run skeletons into
+        `runner.Dispatcher.Start`.
+      - **Elector** (when `ENGINE_CRON_ENABLED=true`) — competes for
+        the cron-leader lease `helmsman:cron:leader` (10s TTL, 3s
+        renew via Lua CAS; ADR-022).
+      - **Scheduler** (Started on Promotion(true), Stopped on
+        Promotion(false)) — per-schedule goroutines fire on cron
+        cadence with SQL CAS-on-`next_fire_at`. Pub/sub-subscribed to
+        `helmsman:schedules:changed` for live re-syncs from the
+        gateway's schedule-CRUD endpoints.
+      - **/health** HTTP on `:8091` reporting
+        `{postgres, redis, leader, instance_id, cron_enabled}`.
+
+In docker-compose, the `engine` service runs `engine serve` by
+default; the `engine-tools` profile (under `--profile tools`) is the
+ad-hoc CLI for `engine run` / `engine dlq inspect`.
+
 ## Environment variables
 
 | Variable                    | Purpose                                                       | Default  |
 | --------------------------- | ------------------------------------------------------------- | -------- |
-| `DATABASE_URL`              | Postgres DSN (libpq URL). Required by `engine run`.           | _unset_  |
+| `DATABASE_URL`              | Postgres DSN (libpq URL). Required by every subcommand.       | _unset_  |
+| `REDIS_URL`                 | Redis DSN. Required by `engine serve`.                        | _unset_  |
 | `ENGINE_LOG_FORMAT`         | `json` → structured (slog), anything else → text.             | `json`   |
 | `ENGINE_ALLOW_PRIVATE_HTTP` | `true` lets `action.http` call RFC-1918 / loopback (tests).   | `false`  |
 | `HELMSMAN_DAG_SCHEMA_PATH`  | Explicit path to `dag-schema.json` (overrides search list).   | _unset_  |
+| `ENGINE_SERVE_HEALTH_ADDR`  | Sprint 7. `engine serve` /health listen address.              | `:8091`  |
+| `ENGINE_CRON_ENABLED`       | Sprint 7. `false` → dispatcher-only serve (no cron leader).   | `true`   |
+| `ENGINE_DISPATCHER_BLOCK_MS`| Sprint 7. BLPOP wait on helmsman:runs:pending.                | `5000`   |
+| `ENGINE_CRON_LEASE_TTL_MS`  | Sprint 7. Redis lease TTL (ADR-022).                          | `10000`  |
+| `ENGINE_CRON_RENEW_MS`      | Sprint 7. Lease renewal interval.                             | `3000`   |
+| `ENGINE_CRON_CANDIDATE_MS`  | Sprint 7. Non-leader acquire-attempt interval.                | `2000`   |
 
 ## Node types supported
 

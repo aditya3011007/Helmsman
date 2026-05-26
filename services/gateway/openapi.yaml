@@ -178,6 +178,90 @@ components:
             postgres: { type: string, enum: [ok, down] }
             redis: { type: string, enum: [ok, down] }
 
+    # ─── Webhooks (Sprint 7 / S07-01) ─────────────────────────────────
+    Webhook:
+      type: object
+      required: [id, workflow_id, path_token, enabled, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        workflow_id: { type: string, format: uuid }
+        path_token:
+          type: string
+          description: >
+            32-char base64url-encoded random secret (~190 bits). Generated
+            server-side at create time. This token IS the authentication
+            for POST /hooks/:token — keep it private.
+        enabled: { type: boolean }
+        created_at: { type: string, format: date-time }
+        last_triggered_at: { type: string, format: date-time, nullable: true }
+
+    WebhookEnvelope:
+      type: object
+      required: [webhook]
+      properties:
+        webhook: { $ref: '#/components/schemas/Webhook' }
+
+    WebhookPatchBody:
+      type: object
+      required: [enabled]
+      properties:
+        enabled: { type: boolean }
+
+    HookTriggerResponse:
+      type: object
+      required: [run_id, accepted_at]
+      properties:
+        run_id: { type: string, format: uuid }
+        accepted_at: { type: string, format: date-time }
+
+    # ─── Schedules (Sprint 7 / S07-04) ────────────────────────────────
+    Schedule:
+      type: object
+      required: [id, workflow_id, cron_expr, enabled, catchup_policy]
+      properties:
+        id: { type: string, format: uuid }
+        workflow_id: { type: string, format: uuid }
+        cron_expr:
+          type: string
+          description: >
+            Standard 5-field cron (`* * * * *`) or one of the predefined
+            descriptors (`@hourly`, `@daily`, `@yearly`). The
+            robfig/cron-only `@every Ns` extension is NOT accepted by the
+            gateway pre-validator (cron-parser only supports
+            standard cron); use a 5-field expression instead.
+          example: '*/5 * * * *'
+        enabled: { type: boolean }
+        next_fire_at: { type: string, format: date-time, nullable: true }
+        last_fire_at: { type: string, format: date-time, nullable: true }
+        catchup_policy:
+          type: string
+          enum: [skip_missed, run_once]
+          description: ADR-021. skip_missed (default) drops fires during downtime; run_once fires exactly one catch-up.
+
+    ScheduleEnvelope:
+      type: object
+      required: [schedule]
+      properties:
+        schedule: { $ref: '#/components/schemas/Schedule' }
+
+    ScheduleCreateBody:
+      type: object
+      required: [cron_expr]
+      properties:
+        cron_expr: { type: string, example: '*/5 * * * *' }
+        catchup_policy:
+          type: string
+          enum: [skip_missed, run_once]
+          default: skip_missed
+
+    SchedulePatchBody:
+      type: object
+      description: At least one field required.
+      properties:
+        cron_expr: { type: string }
+        enabled: { type: boolean }
+        catchup_policy: { type: string, enum: [skip_missed, run_once] }
+
 paths:
   /auth/register:
     post:
@@ -534,6 +618,208 @@ paths:
           description: Missing or invalid bearer token.
         '404':
           description: User row no longer exists.
+
+  # ─── Webhooks (Sprint 7 / S07-01) ────────────────────────────────────
+  /workflows/{wfId}/webhooks:
+    parameters:
+      - name: wfId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [webhooks]
+      security: [{ bearerAuth: [] }]
+      summary: Create a webhook for a workflow
+      description: >
+        Generates a fresh path_token server-side. The returned token is
+        the authentication factor for POST /hooks/{token} and should be
+        kept private.
+      responses:
+        '201':
+          description: Created.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookEnvelope' }
+        '401': { description: Missing/invalid bearer token. }
+        '404': { description: Workflow not found or not owned by the authed user. }
+    get:
+      tags: [webhooks]
+      security: [{ bearerAuth: [] }]
+      summary: List webhooks for a workflow
+      responses:
+        '200':
+          description: A (possibly empty) list of webhooks.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [webhooks]
+                properties:
+                  webhooks:
+                    type: array
+                    items: { $ref: '#/components/schemas/Webhook' }
+
+  /webhooks/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [webhooks]
+      security: [{ bearerAuth: [] }]
+      summary: Read a webhook (owner-scoped)
+      responses:
+        '200':
+          description: Webhook.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookEnvelope' }
+        '404': { description: Not found or not owned. }
+    patch:
+      tags: [webhooks]
+      security: [{ bearerAuth: [] }]
+      summary: Enable / disable
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/WebhookPatchBody' }
+      responses:
+        '200':
+          description: Updated.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/WebhookEnvelope' }
+        '422': { description: Invalid body. }
+        '404': { description: Not found or not owned. }
+    delete:
+      tags: [webhooks]
+      security: [{ bearerAuth: [] }]
+      summary: Delete a webhook
+      responses:
+        '204': { description: Deleted. }
+        '404': { description: Not found or not owned. }
+
+  /hooks/{token}:
+    parameters:
+      - name: token
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      tags: [hooks]
+      summary: Public webhook trigger
+      description: >
+        Token-only auth (no bearer). Creates a run skeleton with
+        `trigger_type='webhook'` and `trigger_payload =
+        {body, headers, query}`. The cookie / authorization /
+        x-forwarded-* headers are stripped before storage.
+        Body limit 256 KiB. Per-token rate limit 60 req/min.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        '202':
+          description: Run accepted + enqueued for the engine consumer.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HookTriggerResponse' }
+        '404': { description: Unknown token / disabled webhook (uniform — no enumeration leak). }
+        '413': { description: Body exceeds 256 KiB. }
+        '422': { description: Stored workflow version no longer validates. }
+        '429':
+          description: Per-token rate limit exhausted.
+          headers:
+            Retry-After:
+              schema: { type: integer }
+              description: Seconds until the bucket refills.
+
+  # ─── Schedules (Sprint 7 / S07-04) ───────────────────────────────────
+  /workflows/{wfId}/schedules:
+    parameters:
+      - name: wfId
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    post:
+      tags: [schedules]
+      security: [{ bearerAuth: [] }]
+      summary: Create a schedule for a workflow
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ScheduleCreateBody' }
+      responses:
+        '201':
+          description: Created. The gateway PUBLISHes on helmsman:schedules:changed so the engine picks up the new schedule sub-second.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScheduleEnvelope' }
+        '401': { description: Missing/invalid bearer token. }
+        '404': { description: Workflow not found or not owned by the authed user. }
+        '422': { description: Invalid cron expression or body. }
+    get:
+      tags: [schedules]
+      security: [{ bearerAuth: [] }]
+      summary: List schedules for a workflow
+      responses:
+        '200':
+          description: A (possibly empty) list of schedules.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedules]
+                properties:
+                  schedules:
+                    type: array
+                    items: { $ref: '#/components/schemas/Schedule' }
+
+  /schedules/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [schedules]
+      security: [{ bearerAuth: [] }]
+      summary: Read a schedule (owner-scoped)
+      responses:
+        '200':
+          description: Schedule.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScheduleEnvelope' }
+        '404': { description: Not found or not owned. }
+    patch:
+      tags: [schedules]
+      security: [{ bearerAuth: [] }]
+      summary: Update (cron_expr / enabled / catchup_policy)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SchedulePatchBody' }
+      responses:
+        '200':
+          description: Updated. Recomputes next_fire_at when cron_expr changes. Publishes on helmsman:schedules:changed.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ScheduleEnvelope' }
+        '422': { description: Invalid cron_expr or body. }
+        '404': { description: Not found or not owned. }
+    delete:
+      tags: [schedules]
+      security: [{ bearerAuth: [] }]
+      summary: Delete a schedule
+      responses:
+        '204': { description: Deleted. Publishes on helmsman:schedules:changed so the engine drops the in-process goroutine. }
+        '404': { description: Not found or not owned. }
 
   /health:
     get:
