@@ -10,6 +10,46 @@ from __future__ import annotations
 
 from typing import Any
 
+from app.providers.exceptions import ProviderError
+
+
+class FakeProvider:
+    """A scriptable ``LLMProvider`` for router tests.
+
+    Structurally satisfies the ``LLMProvider`` protocol. Configure it to be
+    unconfigured, to return text, or to raise a specific ``ProviderError`` — and
+    it records how many times ``generate`` was called so tests can assert that a
+    downstream provider was (or wasn't) reached.
+    """
+
+    def __init__(
+        self,
+        name: str,
+        *,
+        configured: bool = True,
+        result: str | None = None,
+        error: ProviderError | None = None,
+        cap_env_var: str | None = None,
+    ) -> None:
+        self.name = name
+        self.cap_env_var = cap_env_var or f"{name.upper()}_DAILY_LIMIT"
+        self._configured = configured
+        self._result = result
+        self._error = error
+        self.calls = 0
+
+    def is_configured(self) -> bool:
+        return self._configured
+
+    async def generate(self, prompt: str, input: str, **kwargs: Any) -> str:
+        self.calls += 1
+        if self._error is not None:
+            raise self._error
+        return self._result if self._result is not None else "ok"
+
+    async def embed(self, text: str) -> list[float]:
+        raise NotImplementedError
+
 
 class FakeException(Exception):
     """An SDK-shaped exception carrying a status code, for classifier tests.
