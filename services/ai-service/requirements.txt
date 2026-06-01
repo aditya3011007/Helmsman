@@ -12,3 +12,13 @@ uvicorn[standard]>=0.32,<1.0
 httpx>=0.27,<1.0
 pydantic>=2.9,<3.0
 python-dotenv>=1.0,<2.0
+
+# Provider SDKs (S08-02) — all Apache-2.0. Resolved versions at authoring:
+# groq 1.4.0, openai 2.39.0 (used as the OpenRouter client), google-generativeai 0.8.6.
+# NOTE: google-generativeai is in maintenance/deprecation (Google now ships the
+# unified `google-genai` SDK). It is functional and matches the Sprint-0
+# .env.example contract; migration to google-genai is tracked in QUESTIONS.md
+# and isolated to app/providers/gemini.py by the duck-typed classifier.
+groq>=1.0,<2.0
+openai>=1.50,<3.0
+google-generativeai>=0.8,<1.0
