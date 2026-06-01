@@ -16,10 +16,10 @@ failure.
 
 | Story | Surface | State |
 |---|---|---|
-| S08-01 | App skeleton + `/health` + Docker + compose | ✅ this story |
-| S08-02 | Provider abstraction + Groq/Gemini/OpenRouter | ⬜ |
-| S08-03 | Failover router (backoff, all-exhausted error) | ⬜ |
-| S08-04 | `/ai/summarize` `/ai/classify` `/ai/extract` `/ai/generate` | ⬜ |
+| S08-01 | App skeleton + `/health` + Docker + compose | ✅ |
+| S08-02 | Provider abstraction + Groq/Gemini/OpenRouter | ✅ |
+| S08-03 | Failover router (backoff, all-exhausted error) | ✅ |
+| S08-04 | `/ai/summarize` `/ai/classify` `/ai/extract` `/ai/generate` | ✅ |
 | S08-05 | `/ai/embed` (sentence-transformers, local) | ⬜ |
 | S08-07 | Per-provider Redis rate-limit tracking | ⬜ |
 
@@ -29,8 +29,55 @@ failure.
 |---|---|---|
 | GET | `/health` | Liveness + per-provider key-presence map. No upstream calls. |
 | GET | `/docs` | Auto-generated OpenAPI UI (FastAPI). |
+| POST | `/ai/summarize` | Summarize `input` (optional `max_words`). |
+| POST | `/ai/generate` | Free-form generation (`prompt` = system instruction). |
+| POST | `/ai/classify` | Pick one of `labels` for `input`. |
+| POST | `/ai/extract` | Extract JSON matching `schema` from `input`. |
 
-`/ai/*` operation endpoints land in S08-04 / S08-05.
+`/ai/embed` (local embeddings) lands in S08-05.
+
+### Request / response contract
+
+Every op takes a uniform body (op-specific fields where noted) and returns
+`{result, provider_used, attempts}` on success, or `{error: {code, message,
+attempts}}` on failure. `attempts` is the per-provider failover trail.
+
+**Status codes (ADR-023):** `200` success · `400` invalid_config (e.g. classify
+output matches no label, extract output isn't JSON) · `422` request validation
+(blank `input`, missing `labels`/`schema`) · `502` all_providers_exhausted ·
+`503` no_keys_configured.
+
+```bash
+# Summarize (needs at least one provider key set)
+curl -s -X POST localhost:4200/ai/summarize -H 'Content-Type: application/json' -d '{
+  "prompt": "Summarize the following text.",
+  "input": "Helmsman is a self-hosted AI workflow automation engine ...",
+  "max_words": 50
+}' | python -m json.tool
+
+# Generate (prompt is the system instruction)
+curl -s -X POST localhost:4200/ai/generate -H 'Content-Type: application/json' -d '{
+  "prompt": "You are a haiku poet.", "input": "the ocean at dawn"
+}'
+
+# Classify into one of the given labels
+curl -s -X POST localhost:4200/ai/classify -H 'Content-Type: application/json' -d '{
+  "prompt": "Classify the sentiment.", "input": "I love this!",
+  "labels": ["positive", "negative", "neutral"]
+}'
+
+# Extract structured JSON matching a schema
+curl -s -X POST localhost:4200/ai/extract -H 'Content-Type: application/json' -d '{
+  "prompt": "Extract the person.", "input": "Ada Lovelace, age 36",
+  "schema": {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer"}}}
+}'
+
+# Pin a specific provider (no failover):
+#   add  "provider_preference": "gemini"   to any body above.
+```
+
+With no keys configured, every `/ai/*` call returns `503 no_keys_configured`
+listing each provider as `skipped_unconfigured` — the service stays healthy.
 
 ### `GET /health`
 

@@ -16,6 +16,7 @@ from fastapi import FastAPI
 
 from app import __version__
 from app.config import provider_key_presence
+from app.routers.ai import router as ai_router
 
 app = FastAPI(
     title="Helmsman AI Service",
@@ -24,6 +25,8 @@ app = FastAPI(
     docs_url="/docs",
     redoc_url=None,
 )
+
+app.include_router(ai_router)
 
 
 @app.get("/health", tags=["meta"])
