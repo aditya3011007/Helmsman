@@ -1,0 +1,14 @@
+# Helmsman AI Service — runtime dependencies (installed into the Docker image
+# and by CI's `pip install -r requirements.txt` step). Dev/test tooling lives in
+# requirements-dev.txt so the runtime image stays slim.
+#
+# S08-01 footprint is intentionally small. Provider SDKs (groq /
+# google-generativeai / openai) land in S08-02; sentence-transformers + torch
+# in S08-05; redis in S08-07. All pinned ranges are permissive OSS
+# (MIT / BSD-3 / Apache-2.0) — see services/ai-service/README.md license table.
+
+fastapi>=0.115,<1.0
+uvicorn[standard]>=0.32,<1.0
+httpx>=0.27,<1.0
+pydantic>=2.9,<3.0
+python-dotenv>=1.0,<2.0

@@ -1,0 +1,14 @@
+# Keep the runtime image lean: tests, dev tooling, caches, and docs stay out.
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+tests/
+requirements-dev.txt
+README.md
+.gitignore
+*.md

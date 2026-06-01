@@ -297,3 +297,48 @@ services:
       timeout: 3s
       retries: 5
       start_period: 10s
+
+  # ─────────────────────── AI Service (Python FastAPI) ───────────────
+  # Sprint 8: free-tier multi-provider LLM routing for the engine's ai.*
+  # nodes. Workers POST to http://ai-service:4200/ai/{op}; the service
+  # routes Groq → Gemini → OpenRouter with backoff + failover + pre-emptive
+  # near-cap skipping (ADR-023 / ADR-024), and NEVER crashes a run.
+  #
+  # Boots and serves /health with ZERO keys configured — provider
+  # availability is resolved per-request, not at boot — so the stack stands
+  # up before the operator has obtained any free-tier keys. Build context
+  # is the service dir itself (no workspace dependency, unlike the gateway).
+  ai-service:
+    build:
+      context: ./services/ai-service
+      dockerfile: Dockerfile
+    image: helmsman/ai-service:dev
+    container_name: helmsman-ai-service
+    restart: unless-stopped
+    environment:
+      AI_SERVICE_PORT: 4200
+      # Free-tier keys (empty by default — service stays healthy without them).
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-llama-3.3-70b-versatile}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-2.5-flash}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL:-meta-llama/llama-3.1-8b-instruct:free}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-sentence-transformers/all-MiniLM-L6-v2}
+      # Soft daily-limit hints + safety margin for the rate-limit tracker (S08-07).
+      GROQ_DAILY_LIMIT: ${GROQ_DAILY_LIMIT:-14400}
+      GEMINI_DAILY_LIMIT: ${GEMINI_DAILY_LIMIT:-1500}
+      OPENROUTER_DAILY_LIMIT: ${OPENROUTER_DAILY_LIMIT:-200}
+      AI_PROVIDER_SAFETY_MARGIN: ${AI_PROVIDER_SAFETY_MARGIN:-20}
+      # DB 9 isolates AI counters from gateway/engine/worker on DB 0 (S08-07).
+      REDIS_URL: redis://redis:6379/9
+    ports:
+      # Host 4200 → container 4200 (no host collision; dev curl works directly).
+      - "${AI_SERVICE_PORT:-4200}:4200"
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://localhost:4200/health').getcode() == 200 else 1)"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 15s

@@ -1,0 +1,32 @@
+# Helmsman AI Service — tooling configuration ONLY.
+#
+# Dependencies are declared in requirements.txt / requirements-dev.txt (the
+# source of truth CI installs from). This file configures ruff, mypy, and
+# pytest. There is intentionally no [project] dependency table here so there
+# is one — and only one — place to edit deps.
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+# E/F: pyflakes+pycodestyle, I: isort, UP: pyupgrade, B: bugbear, ASYNC: async pitfalls.
+select = ["E", "F", "I", "UP", "B", "ASYNC"]
+
+[tool.mypy]
+python_version = "3.11"
+disallow_untyped_defs = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+no_implicit_optional = true
+# Provider SDKs (groq / google-generativeai / openai / sentence-transformers)
+# ship partial or no type stubs; don't fail the gate on their missing types.
+ignore_missing_imports = true
+files = ["app"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-q"
