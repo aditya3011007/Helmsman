@@ -59,6 +59,19 @@ class ExtractRequest(_AIBase):
     json_schema: dict = Field(alias="schema")
 
 
+class EmbedRequest(BaseModel):
+    """Local embeddings request — no prompt, no provider (local-only)."""
+
+    input: str = Field(min_length=1)
+
+    @field_validator("input")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("must not be blank")
+        return v
+
+
 class AIResponse(BaseModel):
     """Successful AI operation response."""
 

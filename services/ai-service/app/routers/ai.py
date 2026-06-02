@@ -21,12 +21,14 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from fastapi.responses import JSONResponse
 
-from app.deps import get_router
+from app.deps import get_embedder, get_router
+from app.providers.local_embeddings import LocalEmbeddingsProvider
 from app.router import FailoverRouter
 from app.schemas import (
     AIErrorResponse,
     AIResponse,
     ClassifyRequest,
+    EmbedRequest,
     ExtractRequest,
     GenerateRequest,
     SummarizeRequest,
@@ -36,8 +38,9 @@ logger = logging.getLogger("helmsman.ai.endpoints")
 
 router = APIRouter(prefix="/ai", tags=["ai"])
 
-# Annotated dependency (avoids a call in the default arg — the modern FastAPI idiom).
+# Annotated dependencies (avoid a call in the default arg — the modern FastAPI idiom).
 RouterDep = Annotated[FailoverRouter, Depends(get_router)]
+EmbedderDep = Annotated[LocalEmbeddingsProvider, Depends(get_embedder)]
 
 # OpenAPI response documentation shared by every op endpoint.
 _RESPONSES: dict[int | str, dict[str, object]] = {
@@ -242,4 +245,36 @@ async def extract(
     return await _execute(
         "extract", fr, system, user, req.provider_preference,
         req.max_tokens, req.temperature, lambda text: {"data": _parse_json_object(text)},
+    )
+
+
+@router.post(
+    "/embed",
+    responses={
+        200: {"model": AIResponse},
+        503: {"model": AIErrorResponse, "description": "Embedding model unavailable"},
+    },
+)
+async def embed(req: EmbedRequest, embedder: EmbedderDep) -> JSONResponse:
+    """Local embeddings (sentence-transformers) — no provider, no failover, $0."""
+    started = time.perf_counter()
+    try:
+        vector = await embedder.embed(req.input)
+    except Exception as exc:  # noqa: BLE001 — model load / encode failure.
+        logger.warning("ai.embed failed: %s", exc)
+        return _error(503, "embedding_unavailable", str(exc), [])
+    duration_ms = int((time.perf_counter() - started) * 1000)
+    return JSONResponse(
+        status_code=200,
+        content={
+            "result": {
+                "vector": vector,
+                "model": embedder.model_name,
+                "dims": len(vector),
+            },
+            "provider_used": "local",
+            "attempts": [
+                {"provider": "local", "status": "success", "duration_ms": duration_ms}
+            ],
+        },
     )

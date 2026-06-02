@@ -20,8 +20,8 @@ failure.
 | S08-02 | Provider abstraction + Groq/Gemini/OpenRouter | ✅ |
 | S08-03 | Failover router (backoff, all-exhausted error) | ✅ |
 | S08-04 | `/ai/summarize` `/ai/classify` `/ai/extract` `/ai/generate` | ✅ |
-| S08-05 | `/ai/embed` (sentence-transformers, local) | ⬜ |
-| S08-07 | Per-provider Redis rate-limit tracking | ⬜ |
+| S08-05 | `/ai/embed` (sentence-transformers, local) | ✅ |
+| S08-07 | Per-provider Redis rate-limit tracking | ✅ |
 
 ## Endpoints
 
@@ -33,8 +33,18 @@ failure.
 | POST | `/ai/generate` | Free-form generation (`prompt` = system instruction). |
 | POST | `/ai/classify` | Pick one of `labels` for `input`. |
 | POST | `/ai/extract` | Extract JSON matching `schema` from `input`. |
+| POST | `/ai/embed` | Local 384-dim embedding of `input` (sentence-transformers, $0). |
 
-`/ai/embed` (local embeddings) lands in S08-05.
+**Embeddings (`/ai/embed`)** run fully locally via `all-MiniLM-L6-v2` — no
+provider, no failover, no network. The model is baked into the Docker image at
+build time and warmed in the background at startup, so the first real request
+answers in well under a second (a torch-less `make dev` loads it lazily on first
+call instead). Request `{"input": "..."}` → `{"result": {"vector": [384 floats],
+"model": "...", "dims": 384}, "provider_used": "local", "attempts": [...]}`.
+
+> Note: `ai.embed` is intentionally NOT a workflow node type in Sprint 8 — the
+> endpoint exists for Sprint 11's plugin demo (adding an `ai.embed` node via the
+> plugin contract alone, no engine-core change).
 
 ### Request / response contract
 
