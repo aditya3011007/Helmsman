@@ -1,13 +1,4 @@
-// Package ai is the Go side of Sprint 8's AI nodes: an HTTP client for the
-// Python ai-service plus the four ai.* executors that call it.
-//
-// Dependency direction: this package imports internal/exec (for the Executor
-// contract and the error taxonomy) — never the reverse. Housing the executors
-// here (rather than in exec's builtins.go) keeps exec free of an AI-client
-// dependency and lets ai.* register itself via RegisterExecutors, honouring the
-// plugin seam (ADR-010): a new node family wires in without modifying engine
-// core. See ADR-023 for the failover-classification contract this client
-// implements at the HTTP boundary.
+// (Package doc lives in doc.go.)
 package ai
 
 import (

@@ -16,7 +16,7 @@ Helmsman lets a user build **automated workflows visually**: drag nodes onto a c
 
 - **Triggers** — manual, webhook, cron schedule
 - **Action nodes** — HTTP request, JSON transform, conditional branch, delay
-- **AI nodes** — summarize, classify, extract, generate — powered by Groq / Gemini / OpenRouter with automatic provider failover
+- **AI nodes** — summarize, classify, extract, generate — powered by Groq / Gemini / OpenRouter with **automatic free-tier failover**: providers near their daily cap are skipped pre-emptively (Redis counters), 429/5xx fail over to the next provider, and an all-exhausted chain fails the node *cleanly* (retried with backoff, then `error_class=ai_exhausted`) — the run never crashes. Local 384-dim embeddings run in-process via `sentence-transformers` ($0)
 - **Live execution** — every node lights up (pending → running → success/failed) over a WebSocket while the workflow runs
 
 Under the hood: a **Go engine** topologically schedules a DAG of nodes, a **Redis Streams** queue feeds a pool of **stateless Go workers**, and a **Python FastAPI** service handles all LLM calls with multi-provider failover.
@@ -175,7 +175,7 @@ See [PROGRESS.md](.helm/PROGRESS.md) for the full sprint board.
 | 5 — Redis queue + worker pool | ✅ |
 | 6 — Parallelism + retries + backoff + cancellation | ✅ |
 | 7 — Triggers: webhook + cron | ✅ |
-| 8 — AI node service (LLM failover) | ⬜ |
+| 8 — AI node service (LLM failover) | ✅ |
 | 9 — Frontend: visual editor | ⬜ |
 | 10 — Live execution view | ⬜ |
 | 11 — Plugin system + credentials + observability | ⬜ |
