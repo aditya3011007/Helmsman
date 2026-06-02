@@ -171,15 +171,22 @@ class FailoverRouter:
         back to the canonical Groq → Gemini → OpenRouter order. Wires a
         :class:`RateLimiter` from the configured caps + Redis URL (S08-07).
         """
-        raw = os.getenv("AI_PROVIDER_ORDER", "")
-        names = [n.strip() for n in raw.split(",") if n.strip()]
-        if not names:
-            names = list(_DEFAULT_ORDER)
-        providers: list[LLMProvider] = [
-            _PROVIDER_REGISTRY[n]() for n in names if n in _PROVIDER_REGISTRY
-        ]
-        if not providers:  # every name was unknown — fall back to the default.
-            providers = [_PROVIDER_REGISTRY[n]() for n in _DEFAULT_ORDER]
+        providers: list[LLMProvider]
+        # AI_TEST_MODE swaps in deterministic mock providers (demos / smoke).
+        from app import testmode
+
+        if testmode.enabled():
+            providers = list(testmode.build_mock_providers())
+        else:
+            raw = os.getenv("AI_PROVIDER_ORDER", "")
+            names = [n.strip() for n in raw.split(",") if n.strip()]
+            if not names:
+                names = list(_DEFAULT_ORDER)
+            providers = [
+                _PROVIDER_REGISTRY[n]() for n in names if n in _PROVIDER_REGISTRY
+            ]
+            if not providers:  # every name was unknown — fall back to the default.
+                providers = [_PROVIDER_REGISTRY[n]() for n in _DEFAULT_ORDER]
         limiter = RateLimiter(
             settings.redis_url,
             caps={
