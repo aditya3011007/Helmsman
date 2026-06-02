@@ -174,6 +174,59 @@ async def test_unknown_preference_returns_clear_error() -> None:
     assert result.attempts == []
 
 
+class _FakeLimiter:
+    """Minimal RateLimiter stand-in recording record_attempt calls."""
+
+    def __init__(self, skip: set[str] | None = None) -> None:
+        self.skip = skip or set()
+        self.records: list[tuple[str, bool, bool]] = []
+
+    async def should_skip(self, provider: str) -> bool:
+        return provider in self.skip
+
+    async def record_attempt(
+        self, provider: str, *, succeeded: bool, rate_limited: bool
+    ) -> None:
+        self.records.append((provider, succeeded, rate_limited))
+
+
+async def test_rate_limiter_skips_near_cap_provider() -> None:
+    groq = FakeProvider("groq", result="unused")
+    gemini = FakeProvider("gemini", result="from gemini")
+    limiter = _FakeLimiter(skip={"groq"})
+    router = FailoverRouter([groq, gemini], rate_limiter=limiter)  # type: ignore[arg-type]
+
+    result = await router.invoke("summarize", "sys", "in")
+
+    assert result.ok
+    assert result.provider_used == "gemini"
+    assert result.attempts[0].status is AttemptStatus.SKIPPED_NEAR_CAP
+    assert groq.calls == 0  # skipped without an upstream call
+
+
+async def test_rate_limiter_records_success() -> None:
+    groq = FakeProvider("groq", result="ok")
+    limiter = _FakeLimiter()
+    router = FailoverRouter([groq], rate_limiter=limiter)  # type: ignore[arg-type]
+
+    await router.invoke("summarize", "sys", "in")
+    assert ("groq", True, False) in limiter.records
+
+
+async def test_rate_limiter_records_rate_limited_not_server_error() -> None:
+    groq = FakeProvider("groq", error=_rate_limited("groq"))
+    gemini = FakeProvider("gemini", error=_server_error("gemini"))
+    openrouter = FakeProvider("openrouter", result="ok")
+    limiter = _FakeLimiter()
+    router = FailoverRouter([groq, gemini, openrouter], rate_limiter=limiter)  # type: ignore[arg-type]
+
+    await router.invoke("summarize", "sys", "in")
+    # groq rate-limited → counts; gemini server-error → does NOT count; openrouter success → counts.
+    assert ("groq", False, True) in limiter.records
+    assert ("gemini", False, False) in limiter.records  # forwarded, but limiter ignores it
+    assert ("openrouter", True, False) in limiter.records
+
+
 def test_configured_count() -> None:
     router = FailoverRouter(
         [

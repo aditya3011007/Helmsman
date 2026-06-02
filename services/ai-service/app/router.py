@@ -27,6 +27,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from app.config import settings
 from app.providers import (
     GeminiProvider,
     GroqProvider,
@@ -37,6 +38,7 @@ from app.providers import (
     ProviderRateLimited,
     ProviderServerError,
 )
+from app.rate_limiter import RateLimiter
 
 logger = logging.getLogger("helmsman.ai.router")
 
@@ -153,15 +155,21 @@ def _summarise(attempts: Sequence[AttemptRecord]) -> str:
 class FailoverRouter:
     """Tries providers in priority order until one succeeds."""
 
-    def __init__(self, providers: Sequence[LLMProvider]) -> None:
+    def __init__(
+        self,
+        providers: Sequence[LLMProvider],
+        rate_limiter: RateLimiter | None = None,
+    ) -> None:
         self._providers: list[LLMProvider] = list(providers)
+        self._rate_limiter = rate_limiter
 
     @classmethod
     def from_env(cls) -> FailoverRouter:
         """Build the default chain, honouring ``AI_PROVIDER_ORDER`` if set.
 
         Unknown ids in the env string are ignored; an empty/garbage value falls
-        back to the canonical Groq → Gemini → OpenRouter order.
+        back to the canonical Groq → Gemini → OpenRouter order. Wires a
+        :class:`RateLimiter` from the configured caps + Redis URL (S08-07).
         """
         raw = os.getenv("AI_PROVIDER_ORDER", "")
         names = [n.strip() for n in raw.split(",") if n.strip()]
@@ -172,7 +180,20 @@ class FailoverRouter:
         ]
         if not providers:  # every name was unknown — fall back to the default.
             providers = [_PROVIDER_REGISTRY[n]() for n in _DEFAULT_ORDER]
-        return cls(providers)
+        limiter = RateLimiter(
+            settings.redis_url,
+            caps={
+                "groq": settings.groq_daily_limit,
+                "gemini": settings.gemini_daily_limit,
+                "openrouter": settings.openrouter_daily_limit,
+            },
+            safety_margin=settings.safety_margin,
+        )
+        return cls(providers, rate_limiter=limiter)
+
+    @property
+    def rate_limiter(self) -> RateLimiter | None:
+        return self._rate_limiter
 
     @property
     def providers(self) -> list[LLMProvider]:
@@ -217,34 +238,55 @@ class FailoverRouter:
                 )
                 continue
 
-            # S08-07 hook: a pre-flight rate_limiter.should_skip(provider.name)
-            # check inserts an AttemptStatus.SKIPPED_NEAR_CAP record here and
-            # `continue`s, without making the upstream call.
+            # Pre-flight near-cap skip (S08-07 / ADR-024): if the provider is
+            # within its safety margin of the daily cap, skip it instantly
+            # rather than waste a round-trip on a guaranteed 429.
+            if self._rate_limiter is not None and await self._rate_limiter.should_skip(
+                provider.name
+            ):
+                attempts.append(
+                    AttemptRecord(provider.name, AttemptStatus.SKIPPED_NEAR_CAP)
+                )
+                logger.info(
+                    "ai.attempt op=%s provider=%s status=skipped_near_cap",
+                    op,
+                    provider.name,
+                )
+                continue
 
             start = time.perf_counter()
             try:
                 text = await provider.generate(prompt, input, **kwargs)
             except ProviderError as err:
+                status = _status_for_error(err)
                 attempts.append(
                     AttemptRecord(
                         provider=provider.name,
-                        status=_status_for_error(err),
+                        status=status,
                         code=err.code,
                         duration_ms=err.duration_ms
                         or int((time.perf_counter() - start) * 1000),
                         retry_after=getattr(err, "retry_after", None),
                     )
                 )
+                # Count rate-limited responses against the cap (they consumed
+                # budget); server/network errors did not, so don't increment.
+                await self._record(
+                    provider.name,
+                    succeeded=False,
+                    rate_limited=status is AttemptStatus.RATE_LIMITED,
+                )
                 logger.info(
                     "ai.attempt op=%s provider=%s status=%s code=%s",
                     op,
                     provider.name,
-                    _status_for_error(err).value,
+                    status.value,
                     err.code,
                 )
                 continue
 
             duration_ms = int((time.perf_counter() - start) * 1000)
+            await self._record(provider.name, succeeded=True, rate_limited=False)
             attempts.append(
                 AttemptRecord(
                     provider.name, AttemptStatus.SUCCESS, 200, duration_ms
@@ -264,3 +306,12 @@ class FailoverRouter:
         exhausted = AllProvidersExhausted(_summarise(attempts), attempts)
         logger.warning("ai.exhausted op=%s %s", op, exhausted.message)
         return RouterResult(attempts=attempts, error=exhausted)
+
+    async def _record(
+        self, provider: str, *, succeeded: bool, rate_limited: bool
+    ) -> None:
+        """Forward an attempt outcome to the rate-limit tracker, if present."""
+        if self._rate_limiter is not None:
+            await self._rate_limiter.record_attempt(
+                provider, succeeded=succeeded, rate_limited=rate_limited
+            )

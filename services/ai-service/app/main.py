@@ -12,10 +12,14 @@ stack can come up before the operator has obtained any free-tier keys.
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from typing import Annotated
+
+from fastapi import Depends, FastAPI
 
 from app import __version__
 from app.config import provider_key_presence
+from app.deps import get_router
+from app.router import FailoverRouter
 from app.routers.ai import router as ai_router
 
 app = FastAPI(
@@ -30,17 +34,23 @@ app.include_router(ai_router)
 
 
 @app.get("/health", tags=["meta"])
-async def health() -> dict[str, object]:
+async def health(fr: Annotated[FailoverRouter, Depends(get_router)]) -> dict[str, object]:
     """Liveness + readiness probe.
 
-    Returns the service status and a per-provider configuration map. The booleans
-    reflect env-var presence only; they do NOT verify that a key is valid or that
-    the provider is reachable (that would make the probe slow and flaky). A
-    provider with no key set is simply skipped by the failover router at request
-    time, so an all-false map still yields a *live* service.
+    Returns the service status, a per-provider configuration map, and (when Redis
+    is reachable) the current per-provider rate-limit counters. The configured
+    booleans reflect env-var presence only — they do NOT verify a key is valid or
+    a provider reachable (that would make the probe slow). ``rate_limits`` is
+    ``null`` when Redis is unreachable; the probe still returns 200 (the limiter
+    is an optimisation, not a liveness dependency — ADR-024).
     """
+    rate_limits: dict[str, dict[str, int]] | None = None
+    limiter = fr.rate_limiter
+    if limiter is not None:
+        rate_limits = await limiter.snapshot()
     return {
         "status": "ok",
         "version": __version__,
         "providers_configured": provider_key_presence(),
+        "rate_limits": rate_limits,
     }

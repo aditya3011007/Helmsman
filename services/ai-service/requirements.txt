@@ -22,3 +22,7 @@ python-dotenv>=1.0,<2.0
 groq>=1.0,<2.0
 openai>=1.50,<3.0
 google-generativeai>=0.8,<1.0
+
+# Per-provider rate-limit tracking (S08-07). redis-py ships the async client
+# (redis.asyncio). MIT-licensed.
+redis>=5.0,<9.0

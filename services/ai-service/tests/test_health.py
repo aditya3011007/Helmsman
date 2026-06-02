@@ -7,19 +7,27 @@ TestClient (backed by httpx) so no event loop wiring is needed.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from app.config import PROVIDER_KEY_ENV
+from app.deps import get_router
 from app.main import app
+from app.router import FailoverRouter
 from fastapi.testclient import TestClient
 
 client = TestClient(app)
 
 
 @pytest.fixture(autouse=True)
-def _clear_provider_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start every test from a known no-keys baseline."""
+def _isolate(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """No-keys baseline + a no-Redis router so /health never touches a real Redis."""
     for env_var in PROVIDER_KEY_ENV.values():
         monkeypatch.delenv(env_var, raising=False)
+    # rate_limiter=None → /health reports rate_limits: null without any Redis call.
+    app.dependency_overrides[get_router] = lambda: FailoverRouter([], rate_limiter=None)
+    yield
+    app.dependency_overrides.clear()
 
 
 def test_health_ok_with_no_keys() -> None:
@@ -65,6 +73,12 @@ def test_whitespace_only_key_counts_as_unconfigured(
     monkeypatch.setenv("GROQ_API_KEY", "   ")
     body = client.get("/health").json()
     assert body["providers_configured"]["groq"] is False
+
+
+def test_health_rate_limits_null_without_redis() -> None:
+    body = client.get("/health").json()
+    assert "rate_limits" in body
+    assert body["rate_limits"] is None
 
 
 def test_unmapped_root_returns_404() -> None:
