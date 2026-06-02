@@ -1,0 +1,13 @@
+# Next.js
+/.next/
+/out/
+next-env.d.ts.bak
+
+# test + build artifacts
+/coverage
+/playwright-report
+/test-results
+
+# misc
+.eslintcache
+*.tsbuildinfo

@@ -1,0 +1,46 @@
+# Build-specific ignore for the frontend image (takes precedence over the
+# repo-root .dockerignore for `dockerfile: services/frontend/Dockerfile`).
+#
+# Unlike the gateway, this build NEEDS services/frontend — so we do NOT exclude
+# it here. We still drop the other services + heavy local state to keep the
+# context small.
+
+# VCS + local-only state
+.git
+.gitignore
+.gitattributes
+.helm
+.claude
+.idea
+.vscode
+*.swp
+.DS_Store
+
+# Per-language ignored (rebuilt inside the image)
+**/node_modules
+**/dist
+**/coverage
+**/.next
+**/.vitest
+**/__pycache__
+**/.venv
+**/venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/*.tsbuildinfo
+**/.eslintcache
+
+# Compose runtime artifacts
+docker-data
+postgres-data
+redis-data
+signoz-data
+docs
+
+# Other services this image doesn't need (frontend needs only frontend +
+# packages/shared-types + root manifests).
+services/engine
+services/worker
+services/ai-service
+services/gateway

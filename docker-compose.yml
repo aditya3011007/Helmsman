@@ -347,3 +347,33 @@ services:
       timeout: 3s
       retries: 5
       start_period: 15s
+
+  # ─────────────────────── Frontend (Next.js 14) ─────────────────────
+  # Sprint 9: the visual workflow editor. Standalone Next build; talks to the
+  # gateway server-side (BFF, ADR-025) via GATEWAY_INTERNAL_URL — the browser
+  # never reaches the gateway directly. Build context is the repo root (needs
+  # the @helmsman/shared-types workspace, like the gateway).
+  frontend:
+    build:
+      context: ./
+      dockerfile: services/frontend/Dockerfile
+    image: helmsman/frontend:dev
+    container_name: helmsman-frontend
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      GATEWAY_INTERNAL_URL: ${GATEWAY_INTERNAL_URL:-http://gateway:4000}
+    ports:
+      # Host 3000 → container 3000.
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      gateway:
+        condition: service_healthy
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
