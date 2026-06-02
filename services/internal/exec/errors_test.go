@@ -123,24 +123,28 @@ func TestClassify_NestedTypedWrappers(t *testing.T) {
 // known values so a future careless rename surfaces here loudly.
 func TestClassStrings_AreStable(t *testing.T) {
 	want := map[string]string{
-		"ClassNetwork":   "network",
-		"ClassHTTP5xx":   "http_5xx",
-		"ClassTimeout":   "timeout",
-		"ClassUnknown":   "unknown",
-		"ClassHTTP4xx":   "http_4xx",
-		"ClassConfig":    "config",
-		"ClassTemplate":  "template",
-		"ClassCancelled": "cancelled",
+		"ClassNetwork":       "network",
+		"ClassHTTP5xx":       "http_5xx",
+		"ClassTimeout":       "timeout",
+		"ClassUnknown":       "unknown",
+		"ClassAIExhausted":   "ai_exhausted",
+		"ClassAIUnavailable": "ai_unavailable",
+		"ClassHTTP4xx":       "http_4xx",
+		"ClassConfig":        "config",
+		"ClassTemplate":      "template",
+		"ClassCancelled":     "cancelled",
 	}
 	got := map[string]string{
-		"ClassNetwork":   exec.ClassNetwork,
-		"ClassHTTP5xx":   exec.ClassHTTP5xx,
-		"ClassTimeout":   exec.ClassTimeout,
-		"ClassUnknown":   exec.ClassUnknown,
-		"ClassHTTP4xx":   exec.ClassHTTP4xx,
-		"ClassConfig":    exec.ClassConfig,
-		"ClassTemplate":  exec.ClassTemplate,
-		"ClassCancelled": exec.ClassCancelled,
+		"ClassNetwork":       exec.ClassNetwork,
+		"ClassHTTP5xx":       exec.ClassHTTP5xx,
+		"ClassTimeout":       exec.ClassTimeout,
+		"ClassUnknown":       exec.ClassUnknown,
+		"ClassAIExhausted":   exec.ClassAIExhausted,
+		"ClassAIUnavailable": exec.ClassAIUnavailable,
+		"ClassHTTP4xx":       exec.ClassHTTP4xx,
+		"ClassConfig":        exec.ClassConfig,
+		"ClassTemplate":      exec.ClassTemplate,
+		"ClassCancelled":     exec.ClassCancelled,
 	}
 	for k, v := range want {
 		if got[k] != v {

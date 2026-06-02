@@ -26,6 +26,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/helmsman/helmsman/internal/ai"
 	"github.com/helmsman/helmsman/internal/backoff"
 	"github.com/helmsman/helmsman/internal/exec"
 	"github.com/helmsman/helmsman/internal/queue"
@@ -88,15 +89,15 @@ func main() {
 // tests can drive it without spawning a subprocess.
 //
 // Wiring:
-//   1. Open Postgres + Redis (operational errors → exit 2).
-//   2. queue.EnsureGroup (idempotent across N concurrent worker starts).
-//   3. Construct Dispatcher (worker drives OnNodeSuccess/OnNodeFailure
-//      after every node completes) + Registry (action.* / trigger.manual /
-//      ai.* in later sprints) + Processor.
-//   4. Spawn N goroutines, each with its own Consumer.Next loop.
-//   5. Spawn 1 goroutine running Consumer.Reclaim every 30s (PEL recovery).
-//   6. Block on SIGINT/SIGTERM.
-//   7. On signal: cancel context → goroutines drain → wait + close.
+//  1. Open Postgres + Redis (operational errors → exit 2).
+//  2. queue.EnsureGroup (idempotent across N concurrent worker starts).
+//  3. Construct Dispatcher (worker drives OnNodeSuccess/OnNodeFailure
+//     after every node completes) + Registry (action.* / trigger.manual /
+//     ai.* in later sprints) + Processor.
+//  4. Spawn N goroutines, each with its own Consumer.Next loop.
+//  5. Spawn 1 goroutine running Consumer.Reclaim every 30s (PEL recovery).
+//  6. Block on SIGINT/SIGTERM.
+//  7. On signal: cancel context → goroutines drain → wait + close.
 func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 	logger = logger.With("consumer_id", cfg.ConsumerID, "concurrency", cfg.Concurrency)
 
@@ -121,12 +122,16 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 		return exitOperational
 	}
 
-	// Per-worker registry with built-in executors. Sprint 8 adds the
-	// ai.* executors; Sprint 11 adds action.template. The trigger.manual
-	// payload is nil here — payload pass-through arrives with Sprint 7
-	// (webhook trigger + runs.trigger_payload jsonb column).
+	// Per-worker registry with built-in executors. The trigger.manual
+	// payload is nil here — per-run payload pass-through is threaded via
+	// NodeView.TriggerPayload (Sprint 7), not the constructor binding.
 	reg := exec.NewRegistry()
 	exec.RegisterBuiltins(reg, nil)
+	// Sprint 8: register the ai.* executors, backed by an HTTP client to the
+	// Python ai-service. Kept out of exec.RegisterBuiltins so the exec core
+	// carries no AI dependency (plugin seam, ADR-010 / ADR-023).
+	aiClient := ai.NewClient(aiServiceURLFromEnv(), aiTimeoutFromEnv())
+	ai.RegisterExecutors(reg, aiClient)
 
 	prod := queue.NewProducer(rdb)
 	disp := runner.NewDispatcher(s, runner.QueueProducerAdapter{P: prod}, rdb)
@@ -331,6 +336,31 @@ func newLogger(w io.Writer) *slog.Logger {
 // EnvMaxAttempts caps how many times a transient failure can re-enqueue
 // the same (run_id, node_id) job before the worker DLQs. Default 3.
 const EnvMaxAttempts = "JOB_MAX_ATTEMPTS"
+
+// Sprint 8 AI-service connection knobs.
+const (
+	EnvAIServiceURL = "AI_SERVICE_URL"
+	EnvAITimeoutMs  = "AI_TIMEOUT_MS"
+)
+
+// aiServiceURLFromEnv resolves the ai-service base URL, defaulting to the
+// compose-internal address.
+func aiServiceURLFromEnv() string {
+	if v := strings.TrimSpace(os.Getenv(EnvAIServiceURL)); v != "" {
+		return v
+	}
+	return ai.DefaultBaseURL
+}
+
+// aiTimeoutFromEnv resolves the per-AI-request HTTP timeout (default 30s). The
+// ai-service's own provider timeouts are ~25s, so the client must allow a touch
+// more headroom plus the failover walk.
+func aiTimeoutFromEnv() time.Duration {
+	if v, ok := durationFromMsEnv(EnvAITimeoutMs); ok {
+		return v
+	}
+	return ai.DefaultTimeout
+}
 
 func maxAttemptsFromEnv() int {
 	raw := os.Getenv(EnvMaxAttempts)

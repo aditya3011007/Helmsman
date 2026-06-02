@@ -43,6 +43,17 @@ const (
 	// processor without a typed wrapper. Retried; metric'd so we
 	// can grep for uncategorised tails upstream.
 	ClassUnknown = "unknown"
+	// ClassAIExhausted (Sprint 8 / ADR-023) covers the ai-service
+	// reporting that EVERY free-tier provider (Groq → Gemini →
+	// OpenRouter) failed or was rate-limited in sequence (HTTP 502
+	// all_providers_exhausted). Transient under the standard
+	// MaxAttempts cap: a brief multi-provider 429 spike recovers,
+	// a genuine outage fails cleanly after the cap.
+	ClassAIExhausted = "ai_exhausted"
+	// ClassAIUnavailable (Sprint 8) covers the ai-service itself being
+	// unreachable / 5xx / slow (network, timeout, unexpected status).
+	// Transient — the service may be mid-restart or briefly overloaded.
+	ClassAIUnavailable = "ai_unavailable"
 
 	// ── Permanent (no retry) ───────────────────────────────────────────
 	// ClassHTTP4xx covers any 4xx response from action.http.
