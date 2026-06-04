@@ -3,7 +3,13 @@ import type { Request, Response } from 'express';
 import { z } from 'zod';
 import { requireAuth } from '../auth/middleware.js';
 import { getRedis } from '../redis/client.js';
-import { getRunForUser, isCancellable, transitionRunToCancelling } from '../db/runs.js';
+import {
+  getNodeRunsForRun,
+  getRunForUser,
+  isCancellable,
+  listRunsForUser,
+  transitionRunToCancelling,
+} from '../db/runs.js';
 
 /**
  * Sprint 6 / S06-06: run-cancel endpoint.
@@ -33,6 +39,63 @@ runsRouter.use(requireAuth);
 const ChannelRunCancel = 'helmsman:run:cancel';
 
 const uuidParamSchema = z.string().uuid();
+
+// ─── GET /runs — list the user's runs (newest first, paginated) — S09C-02 ────
+const listQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number().int().min(0).default(0),
+});
+
+runsRouter.get('/', async (req: Request, res: Response) => {
+  const parsed = listQuerySchema.safeParse(req.query);
+  if (!parsed.success) return res.status(400).json({ error: 'invalid_query' });
+  const { limit, offset } = parsed.data;
+  const runs = await listRunsForUser(req.user!.id, limit, offset);
+  res.json({
+    runs: runs.map((r) => ({
+      id: r.id,
+      workflow_id: r.workflow_id,
+      workflow_name: r.workflow_name,
+      status: r.status,
+      trigger_type: r.trigger_type,
+      started_at: r.started_at,
+      finished_at: r.finished_at,
+    })),
+  });
+});
+
+// ─── GET /runs/:id — single run + its node_runs — S09C-02 ────────────────────
+runsRouter.get('/:id', async (req: Request, res: Response) => {
+  const paramCheck = uuidParamSchema.safeParse(req.params.id);
+  if (!paramCheck.success) return res.status(404).json({ error: 'run_not_found' });
+
+  const run = await getRunForUser(req.user!.id, paramCheck.data);
+  if (!run) return res.status(404).json({ error: 'run_not_found' });
+
+  const nodeRuns = await getNodeRunsForRun(run.id);
+  res.json({
+    run: {
+      id: run.id,
+      workflow_id: run.workflow_id,
+      status: run.status,
+      trigger_type: run.trigger_type,
+      started_at: run.started_at,
+      finished_at: run.finished_at,
+      error: run.error,
+    },
+    node_runs: nodeRuns.map((n) => ({
+      id: n.id,
+      node_id: n.node_id,
+      node_type: n.node_type,
+      status: n.status,
+      attempt: n.attempt,
+      started_at: n.started_at,
+      finished_at: n.finished_at,
+      error: n.error,
+      error_class: n.error_class,
+    })),
+  });
+});
 
 runsRouter.post('/:id/cancel', async (req: Request, res: Response) => {
   const paramCheck = uuidParamSchema.safeParse(req.params.id);

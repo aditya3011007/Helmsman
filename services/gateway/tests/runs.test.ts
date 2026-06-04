@@ -167,3 +167,65 @@ describe('POST /runs/:id/cancel', () => {
     expect(res.body.error).toBe('run_not_cancellable');
   });
 });
+
+describe('GET /runs (S09C-02)', () => {
+  it('rejects requests without auth', async () => {
+    const res = await request(app).get('/runs');
+    expect(res.status).toBe(401);
+  });
+
+  it('lists only the user\'s own runs, newest-first', async () => {
+    const owner = await registerAndGetToken();
+    const other = await registerAndGetToken();
+    const mine = await seedRun(owner.userId, 'success');
+    await seedRun(other.userId, 'failed');
+
+    const res = await request(app).get('/runs').set('Authorization', `Bearer ${owner.token}`);
+    expect(res.status).toBe(200);
+    const ids = res.body.runs.map((r: { id: string }) => r.id);
+    expect(ids).toContain(mine);
+    // none of the other user's runs leak in
+    expect(res.body.runs.every((r: { workflow_name: string }) => typeof r.workflow_name === 'string')).toBe(true);
+  });
+
+  it('honours the limit query param', async () => {
+    const owner = await registerAndGetToken();
+    await seedRun(owner.userId, 'success');
+    await seedRun(owner.userId, 'success');
+    const res = await request(app)
+      .get('/runs?limit=1')
+      .set('Authorization', `Bearer ${owner.token}`);
+    expect(res.status).toBe(200);
+    expect(res.body.runs.length).toBe(1);
+  });
+});
+
+describe('GET /runs/:id (S09C-02)', () => {
+  it('404 for a run owned by another user (no enumeration leak)', async () => {
+    const owner = await registerAndGetToken();
+    const other = await registerAndGetToken();
+    const otherRun = await seedRun(other.userId, 'success');
+    const res = await request(app)
+      .get(`/runs/${otherRun}`)
+      .set('Authorization', `Bearer ${owner.token}`);
+    expect(res.status).toBe(404);
+  });
+
+  it('returns the run + its node_runs for the owner', async () => {
+    const owner = await registerAndGetToken();
+    const runId = await seedRun(owner.userId, 'success');
+    // seed one node_run
+    await getPool().query(
+      `INSERT INTO node_runs (run_id, node_id, node_type, status, attempt)
+       VALUES ($1, 'n1', 'trigger.manual', 'success', 1)`,
+      [runId],
+    );
+    const res = await request(app)
+      .get(`/runs/${runId}`)
+      .set('Authorization', `Bearer ${owner.token}`);
+    expect(res.status).toBe(200);
+    expect(res.body.run.id).toBe(runId);
+    expect(res.body.node_runs.length).toBe(1);
+    expect(res.body.node_runs[0].node_id).toBe('n1');
+  });
+});

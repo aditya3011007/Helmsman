@@ -1,4 +1,4 @@
-import { maybeOne, tx } from './query.js';
+import { maybeOne, query, tx } from './query.js';
 import type { Dag } from '@helmsman/shared-types';
 
 /**
@@ -118,4 +118,58 @@ export async function transitionRunToCancelling(runId: string): Promise<boolean>
     );
     return (res.rowCount ?? 0) > 0;
   });
+}
+
+// ─── Sprint 9 / S09C-02: run listing + detail for the frontend Runs view ─────
+
+export interface RunListItem {
+  id: string;
+  workflow_id: string;
+  workflow_name: string;
+  status: string;
+  trigger_type: string;
+  started_at: Date | null;
+  finished_at: Date | null;
+}
+
+/** List the user's runs, newest-first, paginated. User-scoped via workflow ownership. */
+export async function listRunsForUser(
+  userId: string,
+  limit: number,
+  offset: number,
+): Promise<RunListItem[]> {
+  return query<RunListItem>(
+    `SELECT r.id, r.workflow_id, w.name AS workflow_name, r.status,
+            r.trigger_type, r.started_at, r.finished_at
+       FROM runs r
+       JOIN workflows w ON w.id = r.workflow_id
+      WHERE w.user_id = $1
+      ORDER BY r.started_at DESC NULLS LAST, r.id DESC
+      LIMIT $2 OFFSET $3`,
+    [userId, limit, offset],
+  );
+}
+
+export interface NodeRunRow {
+  id: string;
+  node_id: string;
+  node_type: string;
+  status: string;
+  attempt: number;
+  started_at: Date | null;
+  finished_at: Date | null;
+  error: string | null;
+  error_class: string | null;
+}
+
+/** The node_runs for a run, ordered for display. */
+export async function getNodeRunsForRun(runId: string): Promise<NodeRunRow[]> {
+  return query<NodeRunRow>(
+    `SELECT id, node_id, node_type, status, attempt, started_at, finished_at,
+            error, error_class
+       FROM node_runs
+      WHERE run_id = $1
+      ORDER BY started_at ASC NULLS LAST, node_id ASC, attempt ASC`,
+    [runId],
+  );
 }

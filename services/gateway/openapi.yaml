@@ -550,6 +550,56 @@ paths:
         '401': { description: 'Missing or invalid bearer token.' }
         '404': { description: 'Not found, not owned by the authed user, or version does not exist.' }
 
+  /runs:
+    get:
+      tags: [runs]
+      summary: List the authed user's runs, newest-first (Sprint 9 / S09C-02)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: query, name: limit, schema: { type: integer, minimum: 1, maximum: 100, default: 50 } }
+        - { in: query, name: offset, schema: { type: integer, minimum: 0, default: 0 } }
+      responses:
+        '200':
+          description: Runs scoped to the user via workflow ownership.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  runs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        workflow_id: { type: string, format: uuid }
+                        workflow_name: { type: string }
+                        status: { type: string }
+                        trigger_type: { type: string }
+                        started_at: { type: string, format: date-time, nullable: true }
+                        finished_at: { type: string, format: date-time, nullable: true }
+        '401': { description: 'Missing or invalid bearer token.' }
+
+  /runs/{id}:
+    get:
+      tags: [runs]
+      summary: A single run + its node_runs (Sprint 9 / S09C-02)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: The run and its per-node execution rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  run: { type: object }
+                  node_runs: { type: array, items: { type: object } }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '404': { description: 'Not found or not owned by the authed user.' }
+
   /runs/{id}/cancel:
     post:
       tags: [runs]
