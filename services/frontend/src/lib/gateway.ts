@@ -57,3 +57,22 @@ export function gatewayFetch(path: string, init: RequestInit = {}): Promise<Resp
   if (access) headers.set("Authorization", `Bearer ${access}`);
   return fetch(`${GATEWAY_URL}${path}`, { ...init, headers, cache: "no-store" });
 }
+
+/**
+ * Proxy a gateway path straight through to the browser (status + JSON body),
+ * attaching the bearer. Used by the `/api/*` BFF route handlers so the browser
+ * reaches the gateway only via Next.
+ */
+export async function proxyJson(
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  const upstream = await gatewayFetch(path, init);
+  const body = await upstream.text();
+  return new Response(body, {
+    status: upstream.status,
+    headers: {
+      "content-type": upstream.headers.get("content-type") ?? "application/json",
+    },
+  });
+}
