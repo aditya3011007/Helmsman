@@ -176,6 +176,7 @@ See [PROGRESS.md](.helm/PROGRESS.md) for the full sprint board.
 | 6 — Parallelism + retries + backoff + cancellation | ✅ |
 | 7 — Triggers: webhook + cron | ✅ |
 | 8 — AI node service (LLM failover) | ✅ |
+| 9 — Frontend: visual editor (React Flow) | ✅ |
 | 9 — Frontend: visual editor | ⬜ |
 | 10 — Live execution view | ⬜ |
 | 11 — Plugin system + credentials + observability | ⬜ |
