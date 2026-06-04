@@ -215,9 +215,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: '20', cache: 'npm', cache-dependency-path: 'services/frontend/package-lock.json' }
+        with: { node-version: '20', cache: 'npm', cache-dependency-path: 'package-lock.json' }
       - name: install + quality gates
-        working-directory: services/frontend
         run: |
-          if [ -f package.json ]; then npm ci; fi
-          make lint typecheck test-unit
+          # Workspace-aware: deps hoist to the repo-root node_modules (ADR-008).
+          npm ci
+          npm run build:shared-types
+          npm run lint -w @helmsman/frontend
+          npm run typecheck -w @helmsman/frontend
+          npm test -w @helmsman/frontend
+      # NOTE: the Playwright E2E (services/frontend/e2e) needs the full compose
+      # stack (gateway + postgres). Run it locally via
+      # `npm run test:e2e -w @helmsman/frontend` against a running stack; a CI
+      # stack-up job is a Sprint-12 polish item.
