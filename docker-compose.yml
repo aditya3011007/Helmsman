@@ -372,7 +372,11 @@ services:
         condition: service_healthy
     networks: [helmsman]
     healthcheck:
-      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/api/health"]
+      # 127.0.0.1 (not localhost): the Next standalone server binds 0.0.0.0
+      # (IPv4 only); `localhost` resolves to ::1 first inside the container,
+      # so wget got "connection refused" and the container reported unhealthy
+      # despite serving fine. See BUG-006.
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:3000/api/health"]
       interval: 10s
       timeout: 3s
       retries: 5
