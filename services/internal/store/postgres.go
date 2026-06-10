@@ -12,6 +12,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/helmsman/helmsman/internal/events"
+
 	// pgx's stdlib shim registers itself with database/sql under the "pgx" name.
 	_ "github.com/jackc/pgx/v5/stdlib"
 )
@@ -25,6 +27,11 @@ const EnvDatabaseURL = "DATABASE_URL"
 // — the underlying *sql.DB pools connections.
 type Store struct {
 	db *sql.DB
+	// events, when non-nil, receives a NodeEvent / RunEvent after every
+	// node_run / run status write (Sprint 10 / ADR-028). Optional: nil
+	// means "don't emit" (the engine `run` CLI and most unit tests). Set
+	// once at startup via SetEventSink, before any concurrent use.
+	events events.Sink
 }
 
 // Open dials Postgres using the supplied DSN, validates the connection
@@ -71,3 +78,15 @@ func (s *Store) Close() error {
 // access. Production code should add a Store method rather than reaching
 // through here.
 func (s *Store) DB() *sql.DB { return s.db }
+
+// SetEventSink attaches an events.Sink so node/run status writes publish
+// live-execution events (Sprint 10 / ADR-028). MUST be called during
+// single-threaded startup, before the Store is shared across goroutines —
+// the field is read without synchronisation on the hot path. A nil sink is
+// a no-op (events are simply not emitted). Safe on a nil receiver.
+func (s *Store) SetEventSink(sink events.Sink) {
+	if s == nil {
+		return
+	}
+	s.events = sink
+}

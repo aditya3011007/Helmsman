@@ -3,8 +3,23 @@ import type { Request, Response } from 'express';
 import type { z } from 'zod';
 import { loginBodySchema, refreshBodySchema, registerBodySchema } from './schemas.js';
 import { AuthError, loginUser, logoutSession, refreshSession, registerUser } from './service.js';
+import { requireAuth } from './middleware.js';
+import { mintTicket, TICKET_TTL_SECONDS } from '../ws/tickets.js';
 
 export const authRouter = Router();
+
+// Sprint 10 / ADR-027 — mint a single-use WebSocket ticket for the
+// authenticated user. The Next BFF calls this (cookie → bearer); the
+// browser uses the returned ticket in the Socket.io handshake.
+authRouter.post('/ws-ticket', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const ticket = await mintTicket(req.user!.id);
+    res.status(201).json({ ticket, expires_in: TICKET_TTL_SECONDS });
+  } catch (err) {
+    req.log?.error({ err }, 'ws-ticket mint failed');
+    res.status(500).json({ error: 'internal_error' });
+  }
+});
 
 authRouter.post('/register', async (req, res) => {
   const parsed = registerBodySchema.safeParse(req.body);

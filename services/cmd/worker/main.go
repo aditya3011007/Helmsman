@@ -28,6 +28,7 @@ import (
 
 	"github.com/helmsman/helmsman/internal/ai"
 	"github.com/helmsman/helmsman/internal/backoff"
+	"github.com/helmsman/helmsman/internal/events"
 	"github.com/helmsman/helmsman/internal/exec"
 	"github.com/helmsman/helmsman/internal/queue"
 	"github.com/helmsman/helmsman/internal/runner"
@@ -116,6 +117,12 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 		return exitOperational
 	}
 	defer rdb.Close() //nolint:errcheck
+
+	// Live-execution event bus (Sprint 10 / ADR-028): every node_run status
+	// write the processor makes now publishes a NodeEvent on
+	// helmsman:run:events, which the gateway fans out to the run's WS room.
+	// Attached during single-threaded startup, before any consumer goroutine.
+	s.SetEventSink(events.NewRedisSink(rdb, logger.With("role", "run-events")))
 
 	if err := queue.EnsureGroup(ctx, rdb); err != nil {
 		logger.Error("ensure consumer group failed", "error", err.Error())

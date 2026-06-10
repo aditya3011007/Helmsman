@@ -16,6 +16,7 @@ import { hooksRouter } from './hooks/routes.js';
 import { schedulesRouter, workflowSchedulesRouter } from './schedules/routes.js';
 import { traceIdMiddleware, TRACE_HEADER } from './middleware/traceId.js';
 import { rateLimitMiddleware } from './middleware/rateLimit.js';
+import { setupRunSockets } from './ws/socket.js';
 
 export interface BuiltApp {
   app: Express;
@@ -84,11 +85,11 @@ export function buildApp(): BuiltApp {
     cors: { origin: '*' },
     path: '/ws',
   });
-  // Sprint 10 wires the real run-event handlers; for Sprint 2 we just keep the
-  // server attached so the gateway is the single listener on the port.
-  io.on('connection', (socket) => {
-    logger.debug({ socketId: socket.id }, 'socket connected (no handlers yet)');
-  });
+  // Sprint 10 / ADR-027/028: ticket-authed handshake + per-run room
+  // subscribe/snapshot handlers. The redis→room fan-out subscriber is
+  // started separately in index.ts (production) / per-test (so buildApp
+  // stays free of a live redis subscription).
+  setupRunSockets(io);
 
   return { app, httpServer, io };
 }

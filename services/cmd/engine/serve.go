@@ -21,6 +21,7 @@ import (
 
 	"github.com/helmsman/helmsman/internal/cron"
 	"github.com/helmsman/helmsman/internal/dag"
+	"github.com/helmsman/helmsman/internal/events"
 	"github.com/helmsman/helmsman/internal/queue"
 	"github.com/helmsman/helmsman/internal/runner"
 	"github.com/helmsman/helmsman/internal/store"
@@ -113,6 +114,11 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 		return exitOperational
 	}
 	defer rdb.Close() //nolint:errcheck
+
+	// Live-execution event bus (Sprint 10 / ADR-028): the dispatcher's run
+	// finalisation + skip transitions publish run/node events on
+	// helmsman:run:events for the gateway's WS fan-out. Attached at startup.
+	s.SetEventSink(events.NewRedisSink(rdb, logger.With("role", "run-events")))
 
 	if err := queue.EnsureGroup(ctx, rdb); err != nil {
 		fmt.Fprintf(stderr, "engine serve: ensure consumer group: %v\n", err)

@@ -190,6 +190,10 @@ func (s *Store) UpdateNodeRun(ctx context.Context, id uuid.UUID, p UpdateNodeRun
 	} else {
 		finishedExpr = "finished_at"
 	}
+	// RETURNING the row's identity + timing so we can emit a live-execution
+	// NodeEvent (ADR-028) without a second round-trip. A 0-row update
+	// (unknown id) yields sql.ErrNoRows → ErrNotFound, preserving the prior
+	// ExecContext+RowsAffected contract.
 	q := fmt.Sprintf(`
 		UPDATE node_runs
 		   SET status      = $1,
@@ -200,18 +204,35 @@ func (s *Store) UpdateNodeRun(ctx context.Context, id uuid.UUID, p UpdateNodeRun
 		       error_class = COALESCE(NULLIF($6, ''), error_class),
 		       started_at  = %s,
 		       finished_at = %s
-		 WHERE id = $7`, startedExpr, finishedExpr)
-	res, err := s.db.ExecContext(ctx, q,
+		 WHERE id = $7
+	 RETURNING run_id, node_id, node_type, status, attempt,
+	           started_at, finished_at, COALESCE(error, ''), COALESCE(error_class, '')`,
+		startedExpr, finishedExpr)
+
+	var (
+		runID      uuid.UUID
+		nodeID     string
+		nodeType   string
+		status     string
+		attempt    int
+		startedAt  sql.NullTime
+		finishedAt sql.NullTime
+		errMsg     string
+		errClass   string
+	)
+	err := s.db.QueryRowContext(ctx, q,
 		p.Status, nullableJSON(p.InputJSON), nullableJSON(p.OutputJSON),
 		p.Error, p.WorkerID, p.ErrorClass, id,
-	)
+	).Scan(&runID, &nodeID, &nodeType, &status, &attempt,
+		&startedAt, &finishedAt, &errMsg, &errClass)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("store: update node_run %s: %w", id, err)
 	}
-	rows, _ := res.RowsAffected()
-	if rows == 0 {
-		return ErrNotFound
-	}
+
+	s.emitNode(ctx, runID, nodeID, nodeType, status, attempt, startedAt, finishedAt, errMsg, errClass)
 	return nil
 }
 
@@ -253,21 +274,29 @@ func (s *Store) InsertRetryNodeRun(ctx context.Context, runID uuid.UUID, nodeID,
 // Never reverts a row that is already in a terminal state — but enforces
 // nothing at the SQL level; the runner is responsible for ordering.
 func (s *Store) FinishRun(ctx context.Context, runID uuid.UUID, status, errMsg string) error {
-	res, err := s.db.ExecContext(ctx, `
+	var (
+		finalStatus string
+		startedAt   sql.NullTime
+		finishedAt  sql.NullTime
+		finalErr    string
+	)
+	err := s.db.QueryRowContext(ctx, `
 		UPDATE runs
 		   SET status      = $1,
 		       error       = NULLIF($2, ''),
 		       finished_at = now()
-		 WHERE id = $3`,
+		 WHERE id = $3
+	 RETURNING status, started_at, finished_at, COALESCE(error, '')`,
 		status, errMsg, runID,
-	)
+	).Scan(&finalStatus, &startedAt, &finishedAt, &finalErr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
 		return fmt.Errorf("store: finish run %s: %w", runID, err)
 	}
-	rows, _ := res.RowsAffected()
-	if rows == 0 {
-		return ErrNotFound
-	}
+
+	s.emitRun(ctx, runID, finalStatus, startedAt, finishedAt, finalErr)
 	return nil
 }
 
