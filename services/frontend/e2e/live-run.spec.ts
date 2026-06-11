@@ -54,6 +54,9 @@ test("live run: click Run → canvas streams to all-green", async ({ page }) => 
   // The live connection indicator appears (WS connected).
   await expect(page.getByText(/Live|Connecting/)).toBeVisible();
 
+  // The read-only run canvas renders the graph (3 nodes) — S10-03.
+  await expect(page.locator(".react-flow__node")).toHaveCount(3);
+
   // Mid-flight screenshot (the delay node gives a visible running window).
   await page.screenshot({ path: "test-results/live-run-midflight.png" });
 

@@ -6,6 +6,10 @@ import type { Dag } from "@helmsman/shared-types";
 export interface WorkflowNodeData extends Record<string, unknown> {
   nodeType: string;
   config: Record<string, unknown>;
+  // Live-run overlay (Sprint 10): the node's current run status, or undefined
+  // in the editor (no animation). One of pending/running/success/failed/
+  // skipped/cancelled/delayed.
+  runStatus?: string;
 }
 
 export type WorkflowRFNode = Node<WorkflowNodeData>;

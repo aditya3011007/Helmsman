@@ -6,6 +6,7 @@ import { getRedis } from '../redis/client.js';
 import {
   getNodeRunsForRun,
   getRunForUser,
+  getRunVersionDag,
   isCancellable,
   listRunsForUser,
   transitionRunToCancelling,
@@ -72,7 +73,10 @@ runsRouter.get('/:id', async (req: Request, res: Response) => {
   const run = await getRunForUser(req.user!.id, paramCheck.data);
   if (!run) return res.status(404).json({ error: 'run_not_found' });
 
-  const nodeRuns = await getNodeRunsForRun(run.id);
+  const [nodeRuns, dag] = await Promise.all([
+    getNodeRunsForRun(run.id),
+    getRunVersionDag(run.version_id),
+  ]);
   res.json({
     run: {
       id: run.id,
@@ -83,6 +87,9 @@ runsRouter.get('/:id', async (req: Request, res: Response) => {
       finished_at: run.finished_at,
       error: run.error,
     },
+    // The DAG for the run's pinned version, so the live canvas renders the
+    // exact graph that executed (Sprint 10 / S10-03).
+    dag: dag ?? null,
     node_runs: nodeRuns.map((n) => ({
       id: n.id,
       node_id: n.node_id,

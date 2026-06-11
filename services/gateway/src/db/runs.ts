@@ -162,6 +162,19 @@ export interface NodeRunRow {
   error_class: string | null;
 }
 
+/**
+ * The DAG JSON for a run's pinned version (Sprint 10 / S10-03) — used to lay
+ * out the live run canvas. Keyed by the run's version_id so the canvas shows
+ * exactly the graph that executed, even if the workflow has since changed.
+ */
+export async function getRunVersionDag(versionId: string): Promise<unknown | undefined> {
+  const row = await maybeOne<{ dag_json: unknown }>(
+    `SELECT dag_json FROM workflow_versions WHERE id = $1`,
+    [versionId],
+  );
+  return row?.dag_json;
+}
+
 /** The node_runs for a run, ordered for display. */
 export async function getNodeRunsForRun(runId: string): Promise<NodeRunRow[]> {
   return query<NodeRunRow>(

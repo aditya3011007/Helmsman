@@ -1,5 +1,7 @@
 /** Client-side runs API — calls the Next BFF (`/api/runs`). */
 
+import type { Dag } from "@helmsman/shared-types";
+
 export interface RunListItem {
   id: string;
   workflow_id: string;
@@ -32,6 +34,9 @@ export interface RunDetail {
     finished_at: string | null;
     error: string | null;
   };
+  // The DAG of the run's pinned version (for the live canvas). Null if the
+  // version row was deleted.
+  dag: Dag | null;
   node_runs: NodeRun[];
 }
 

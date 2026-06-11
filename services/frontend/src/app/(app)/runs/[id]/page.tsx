@@ -5,6 +5,7 @@ import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
 
 import { PageHeader } from "@/components/shell/page-header";
+import { RunCanvas } from "@/components/run/run-canvas";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -45,8 +46,14 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
     return l ? { ...n, ...l } : n;
   }
 
+  // node_id → current status, for the live canvas overlay.
+  const statuses: Record<string, string> = {};
+  for (const n of data?.node_runs ?? []) {
+    statuses[overlay(n).node_id] = overlay(n).status;
+  }
+
   return (
-    <div className="mx-auto w-full max-w-3xl">
+    <div className="mx-auto w-full max-w-5xl">
       <Button asChild variant="ghost" size="sm" className="mb-2">
         <Link href="/runs">
           <ArrowLeft className="h-4 w-4" />
@@ -86,6 +93,12 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
               <CardContent className="py-3 text-sm text-destructive">
                 {error}
               </CardContent>
+            </Card>
+          ) : null}
+
+          {data.dag && data.dag.nodes.length > 0 ? (
+            <Card className="mb-4 h-[440px] overflow-hidden p-0">
+              <RunCanvas dag={data.dag} statuses={statuses} />
             </Card>
           ) : null}
 
