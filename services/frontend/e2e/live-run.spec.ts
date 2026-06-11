@@ -1,0 +1,66 @@
+import { expect, test } from "@playwright/test";
+
+/**
+ * Live-run smoke (S10-02). Logs in, creates a small all-green workflow
+ * (manual → delay → transform), clicks Run in the editor, and verifies the
+ * run page streams live status to a terminal success over the WebSocket.
+ * Captures screenshots for visual verification (mid-flight + completion).
+ */
+
+async function login(page: import("@playwright/test").Page) {
+  await page.goto("/login");
+  await page.getByLabel("Email").fill("demo@helmsman.local");
+  await page.getByLabel("Password").fill("helmsman-demo-dev-only");
+  await page.getByRole("button", { name: /log in/i }).click();
+  await expect(page).toHaveURL(/\/workflows/);
+}
+
+test("live run: click Run → canvas streams to all-green", async ({ page }) => {
+  await login(page);
+
+  // A workflow that succeeds end-to-end, paced by a delay so the live
+  // transition is observable.
+  const created = await page.request.post("/api/workflows", {
+    data: {
+      name: "E2E Live Run",
+      dag: {
+        nodes: [
+          { id: "n1", type: "trigger.manual", position: { x: 80, y: 120 }, config: {} },
+          { id: "n2", type: "action.delay", position: { x: 340, y: 120 }, config: { delayMs: 1500 } },
+          {
+            id: "n3",
+            type: "action.transform",
+            position: { x: 600, y: 120 },
+            config: { mapping: { ok: true, note: "transformed" } },
+          },
+        ],
+        edges: [
+          { source: "n1", target: "n2" },
+          { source: "n2", target: "n3" },
+        ],
+      },
+    },
+  });
+  expect(created.ok()).toBeTruthy();
+  const { workflow } = await created.json();
+
+  await page.goto(`/workflows/${workflow.id}/edit`);
+  await expect(page.locator(".react-flow__node")).toHaveCount(3);
+
+  // Click Run → navigates to the live run view.
+  await page.getByRole("button", { name: /^run$/i }).click();
+  await expect(page).toHaveURL(/\/runs\/[0-9a-f-]+/);
+
+  // The live connection indicator appears (WS connected).
+  await expect(page.getByText(/Live|Connecting/)).toBeVisible();
+
+  // Mid-flight screenshot (the delay node gives a visible running window).
+  await page.screenshot({ path: "test-results/live-run-midflight.png" });
+
+  // The run streams to terminal success: the run-level badge + all 3 node
+  // rows show "Success" (4 badges total).
+  await expect(page.getByText("Success")).toHaveCount(4, { timeout: 15000 });
+
+  // Completion screenshot (all green).
+  await page.screenshot({ path: "test-results/live-run-complete.png" });
+});

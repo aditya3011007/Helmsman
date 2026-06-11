@@ -366,6 +366,29 @@ paths:
         '422':
           description: Invalid input.
 
+  /auth/ws-ticket:
+    post:
+      tags: [auth]
+      summary: Mint a single-use WebSocket ticket (Sprint 10 / ADR-027)
+      description: >
+        Returns a short-lived (60s), single-use ticket the browser passes in
+        the Socket.io handshake `auth` payload to open the live-execution
+        WebSocket. The JWT never leaves the httpOnly cookie — the Next BFF
+        calls this server-side and hands only the ticket to the browser.
+      security: [{ bearerAuth: [] }]
+      responses:
+        '201':
+          description: Ticket minted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket, expires_in]
+                properties:
+                  ticket: { type: string }
+                  expires_in: { type: integer, example: 60 }
+        '401': { description: 'Missing or invalid bearer token.' }
+
   /workflows:
     post:
       tags: [workflows]
@@ -492,6 +515,56 @@ paths:
         '401': { description: 'Missing or invalid bearer token.' }
         '404': { description: 'Not found or not owned by the authed user.' }
         '409': { description: 'Workflow has runs referencing its versions (Sprint 7+ surface).' }
+
+  /workflows/{id}/run:
+    post:
+      tags: [workflows, runs]
+      summary: Manually trigger a run of a workflow (Sprint 10 / S10-02)
+      description: >
+        Creates a run skeleton for the latest (or `?version=N`) version and
+        RPUSHes the run id onto `helmsman:runs:pending` — the same dispatch
+        seam the webhook/cron triggers use. Returns the run id; the frontend
+        opens a live WebSocket room for it.
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema: { type: string, format: uuid }
+        - in: query
+          name: version
+          required: false
+          schema: { type: integer, minimum: 1 }
+          description: Run a specific version instead of the latest.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                input:
+                  description: Optional payload surfaced as the trigger.manual node output.
+      responses:
+        '202':
+          description: Run accepted + enqueued.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id, accepted_at]
+                properties:
+                  run_id: { type: string, format: uuid }
+                  accepted_at: { type: string, format: date-time }
+        '400': { description: 'Invalid ?version value.' }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '404': { description: 'Workflow not found / not owned, or version_not_found.' }
+        '409': { description: 'Workflow has no versions to run.' }
+        '422':
+          description: 'Stored DAG no longer validates.'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DagValidationError' }
 
   /workflows/{id}/versions:
     parameters:

@@ -75,3 +75,15 @@ export async function deleteWorkflow(id: string): Promise<void> {
   const res = await fetch(`/api/workflows/${id}`, { method: "DELETE" });
   if (!res.ok) return parseError(res);
 }
+
+/** Manually trigger a run of the workflow's latest saved version (Sprint 10).
+ * Returns the new run_id; the caller opens the live run view for it. */
+export async function runWorkflow(id: string): Promise<{ run_id: string }> {
+  const res = await fetch(`/api/workflows/${id}/run`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "{}",
+  });
+  if (!res.ok) return parseError(res);
+  return res.json();
+}

@@ -8,17 +8,42 @@ import { PageHeader } from "@/components/shell/page-header";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { getRun } from "@/lib/api/runs";
+import { getRun, type NodeRun } from "@/lib/api/runs";
+import { isTerminalStatus, useRunStore } from "@/lib/run/store";
+import { useRunSocket } from "@/lib/run/use-run-socket";
 import { formatDuration, formatTimestamp } from "@/lib/format";
 
-// Basic run detail (status + per-node status list). Per-node input/output
-// inspection + live updates land with the live-execution view (Sprint 10).
+// Run detail with LIVE updates (Sprint 10 / S10-02). The initial state loads
+// via the BFF; for a non-terminal run a WebSocket streams per-node + run
+// transitions on top (text-level here — the animated canvas lands in S10-03).
 export default function RunDetailPage({ params }: { params: { id: string } }) {
   const { data, isLoading, isError } = useQuery({
     queryKey: ["run", params.id],
     queryFn: () => getRun(params.id),
-    refetchInterval: 3000,
   });
+
+  // Only open the socket for a run that's still in flight.
+  const live = !!data && !isTerminalStatus(data.run.status);
+  useRunSocket(params.id, live);
+
+  const liveNodes = useRunStore((s) => s.nodes);
+  const liveStatus = useRunStore((s) => s.status);
+  const liveError = useRunStore((s) => s.error);
+  const liveFinishedAt = useRunStore((s) => s.finishedAt);
+  const connection = useRunStore((s) => s.connection);
+  const liveRunId = useRunStore((s) => s.runId);
+
+  // Merge: live store wins for this run once it has data; otherwise the
+  // initial query result is the source of truth (historical runs).
+  const storeActive = liveRunId === params.id;
+  const status = (storeActive && liveStatus) || data?.run.status || "pending";
+  const error = (storeActive && liveError) || data?.run.error || null;
+  const finishedAt = (storeActive && liveFinishedAt) || data?.run.finished_at || null;
+
+  function overlay(n: NodeRun): NodeRun {
+    const l = storeActive ? liveNodes[n.node_id] : undefined;
+    return l ? { ...n, ...l } : n;
+  }
 
   return (
     <div className="mx-auto w-full max-w-3xl">
@@ -37,7 +62,12 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
         <>
           <PageHeader
             title="Run"
-            action={<StatusBadge status={data.run.status} />}
+            action={
+              <div className="flex items-center gap-3">
+                {live ? <ConnectionDot state={connection} /> : null}
+                <StatusBadge status={status} />
+              </div>
+            }
           />
           <Card className="mb-4">
             <CardContent className="grid grid-cols-2 gap-3 py-4 text-sm sm:grid-cols-4">
@@ -45,37 +75,40 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
               <Meta label="Started" value={formatTimestamp(data.run.started_at)} />
               <Meta
                 label="Duration"
-                value={formatDuration(data.run.started_at, data.run.finished_at)}
+                value={formatDuration(data.run.started_at, finishedAt)}
               />
               <Meta label="Nodes" value={String(data.node_runs.length)} />
             </CardContent>
           </Card>
 
-          {data.run.error ? (
+          {error ? (
             <Card className="mb-4 border-destructive/40">
               <CardContent className="py-3 text-sm text-destructive">
-                {data.run.error}
+                {error}
               </CardContent>
             </Card>
           ) : null}
 
           <Card className="divide-y">
-            {data.node_runs.map((n) => (
-              <div
-                key={n.id}
-                className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
-              >
-                <div className="min-w-0">
-                  <div className="truncate font-medium">{n.node_id}</div>
-                  <div className="font-mono text-[11px] text-muted-foreground">
-                    {n.node_type}
-                    {n.attempt > 1 ? ` · attempt ${n.attempt}` : ""}
-                    {n.error_class ? ` · ${n.error_class}` : ""}
+            {data.node_runs.map((raw) => {
+              const n = overlay(raw);
+              return (
+                <div
+                  key={n.id}
+                  className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                >
+                  <div className="min-w-0">
+                    <div className="truncate font-medium">{n.node_id}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">
+                      {n.node_type}
+                      {n.attempt > 1 ? ` · attempt ${n.attempt}` : ""}
+                      {n.error_class ? ` · ${n.error_class}` : ""}
+                    </div>
                   </div>
+                  <StatusBadge status={n.status} />
                 </div>
-                <StatusBadge status={n.status} />
-              </div>
-            ))}
+              );
+            })}
             {data.node_runs.length === 0 ? (
               <div className="px-4 py-6 text-center text-sm text-muted-foreground">
                 No node executions recorded.
@@ -94,5 +127,18 @@ function Meta({ label, value }: { label: string; value: string }) {
       <div className="text-xs text-muted-foreground">{label}</div>
       <div className="capitalize">{value}</div>
     </div>
+  );
+}
+
+function ConnectionDot({ state }: { state: string }) {
+  const live = state === "connected";
+  return (
+    <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+      <span
+        className={`h-2 w-2 rounded-full ${live ? "bg-emerald-500" : "bg-amber-500"}`}
+        aria-hidden
+      />
+      {live ? "Live" : "Connecting…"}
+    </span>
   );
 }

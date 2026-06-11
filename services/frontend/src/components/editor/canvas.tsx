@@ -12,8 +12,9 @@ import {
   ReactFlowProvider,
   useReactFlow,
 } from "@xyflow/react";
-import { AlertTriangle, ArrowLeft, Save } from "lucide-react";
+import { AlertTriangle, ArrowLeft, Play, Save } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useTheme } from "next-themes";
 import * as React from "react";
 import { toast } from "sonner";
@@ -25,7 +26,7 @@ import { NodePalette, PALETTE_MIME } from "@/components/editor/node-palette";
 import { ConfigPanel } from "@/components/editor/config-panel";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { ApiError, updateWorkflow } from "@/lib/api/workflows";
+import { ApiError, runWorkflow, updateWorkflow } from "@/lib/api/workflows";
 import { dagToFlow, flowToDag } from "@/lib/editor/dag";
 import { useEditorStore, useSelectedNode } from "@/lib/editor/store";
 
@@ -59,6 +60,7 @@ function CanvasInner({
 }) {
   const { screenToFlowPosition } = useReactFlow();
   const { resolvedTheme } = useTheme();
+  const router = useRouter();
   const nodes = useEditorStore((s) => s.nodes);
   const edges = useEditorStore((s) => s.edges);
   const onNodesChange = useEditorStore((s) => s.onNodesChange);
@@ -104,6 +106,18 @@ function CanvasInner({
     },
   });
 
+  // Manual run: triggers the latest SAVED version, then opens the live run
+  // view. Disabled while there are unsaved changes (you run what's saved).
+  const run = useMutation({
+    mutationFn: () => runWorkflow(workflowId),
+    onSuccess: ({ run_id }) => {
+      toast.success("Run started");
+      router.push(`/runs/${run_id}`);
+    },
+    onError: (err) =>
+      toast.error(err instanceof Error ? err.message : "Failed to start run"),
+  });
+
   const onDrop = React.useCallback(
     (e: React.DragEvent) => {
       e.preventDefault();
@@ -135,7 +149,23 @@ function CanvasInner({
         ) : (
           <span className="text-xs text-muted-foreground">Saved</span>
         )}
-        <div className="ml-auto">
+        <div className="ml-auto flex items-center gap-2">
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => run.mutate()}
+            disabled={run.isPending || dirty || cycle !== null}
+            title={
+              dirty
+                ? "Save your changes before running"
+                : cycle
+                  ? "Resolve the cycle before running"
+                  : "Run this workflow"
+            }
+          >
+            <Play className="h-4 w-4" />
+            {run.isPending ? "Starting…" : "Run"}
+          </Button>
           <Button
             size="sm"
             onClick={() => save.mutate()}
