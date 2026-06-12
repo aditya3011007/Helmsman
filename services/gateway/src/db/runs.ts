@@ -160,6 +160,10 @@ export interface NodeRunRow {
   finished_at: Date | null;
   error: string | null;
   error_class: string | null;
+  // Per-node I/O (Sprint 10 / S10-05). Columns already exist (Sprint 4) — no
+  // migration. jsonb comes back as parsed JS values from `pg`.
+  input_json: unknown;
+  output_json: unknown;
 }
 
 /**
@@ -179,7 +183,7 @@ export async function getRunVersionDag(versionId: string): Promise<unknown | und
 export async function getNodeRunsForRun(runId: string): Promise<NodeRunRow[]> {
   return query<NodeRunRow>(
     `SELECT id, node_id, node_type, status, attempt, started_at, finished_at,
-            error, error_class
+            error, error_class, input_json, output_json
        FROM node_runs
       WHERE run_id = $1
       ORDER BY started_at ASC NULLS LAST, node_id ASC, attempt ASC`,

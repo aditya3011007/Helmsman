@@ -22,6 +22,10 @@ export interface NodeRun {
   finished_at: string | null;
   error: string | null;
   error_class: string | null;
+  // Per-node I/O (Sprint 10 / S10-05). Present from GET /runs/:id; not carried
+  // on the lean live-event envelopes (refetched from the query instead).
+  input_json?: unknown;
+  output_json?: unknown;
 }
 
 export interface RunDetail {

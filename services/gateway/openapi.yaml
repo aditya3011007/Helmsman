@@ -656,20 +656,42 @@ paths:
   /runs/{id}:
     get:
       tags: [runs]
-      summary: A single run + its node_runs (Sprint 9 / S09C-02)
+      summary: A single run + its node_runs, with the run's DAG + per-node I/O (Sprint 9 / 10)
       security: [{ bearerAuth: [] }]
       parameters:
         - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
       responses:
         '200':
-          description: The run and its per-node execution rows.
+          description: >
+            The run, the DAG of its pinned version (for the live canvas,
+            S10-03), and its per-node execution rows including input/output
+            JSON (S10-05).
           content:
             application/json:
               schema:
                 type: object
                 properties:
                   run: { type: object }
-                  node_runs: { type: array, items: { type: object } }
+                  dag:
+                    description: The run's pinned-version DAG, or null.
+                    nullable: true
+                    allOf: [{ $ref: '#/components/schemas/Dag' }]
+                  node_runs:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        node_id: { type: string }
+                        node_type: { type: string }
+                        status: { type: string }
+                        attempt: { type: integer }
+                        started_at: { type: string, format: date-time, nullable: true }
+                        finished_at: { type: string, format: date-time, nullable: true }
+                        error: { type: string, nullable: true }
+                        error_class: { type: string, nullable: true }
+                        input_json: { nullable: true }
+                        output_json: { nullable: true }
         '401': { description: 'Missing or invalid bearer token.' }
         '404': { description: 'Not found or not owned by the authed user.' }
 

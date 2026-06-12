@@ -75,4 +75,15 @@ test("live run: click Run → canvas streams to all-green", async ({ page }) => 
 
   // Completion screenshot (all green).
   await page.screenshot({ path: "test-results/live-run-complete.png" });
+
+  // S10-05: click the transform node's list row → drawer opens with real I/O.
+  await page.getByRole("button", { name: /n3/ }).click();
+  const drawer = page.getByRole("dialog", { name: /Node n3/ });
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByText("Input")).toBeVisible();
+  await expect(drawer.getByText("Output")).toBeVisible();
+  // The transform's static mapping shows up in the input/output JSON once the
+  // query backfills the per-node I/O (lean live events don't carry it).
+  await expect(drawer.getByText(/transformed/).first()).toBeVisible({ timeout: 10000 });
+  await page.screenshot({ path: "test-results/live-run-drawer.png" });
 });

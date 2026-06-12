@@ -100,6 +100,8 @@ runsRouter.get('/:id', async (req: Request, res: Response) => {
       finished_at: n.finished_at,
       error: n.error,
       error_class: n.error_class,
+      input_json: n.input_json,
+      output_json: n.output_json,
     })),
   });
 });

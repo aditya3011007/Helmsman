@@ -3,9 +3,11 @@
 import { useQuery } from "@tanstack/react-query";
 import { ArrowLeft } from "lucide-react";
 import Link from "next/link";
+import * as React from "react";
 
 import { PageHeader } from "@/components/shell/page-header";
 import { RunCanvas } from "@/components/run/run-canvas";
+import { NodeDrawer } from "@/components/run/node-drawer";
 import { StatusBadge } from "@/components/status-badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -14,13 +16,21 @@ import { isTerminalStatus, useRunStore } from "@/lib/run/store";
 import { useRunSocket } from "@/lib/run/use-run-socket";
 import { formatDuration, formatTimestamp } from "@/lib/format";
 
-// Run detail with LIVE updates (Sprint 10 / S10-02). The initial state loads
-// via the BFF; for a non-terminal run a WebSocket streams per-node + run
-// transitions on top (text-level here — the animated canvas lands in S10-03).
+// Run detail with LIVE updates + per-node I/O drawer (Sprint 10). The initial
+// state loads via the BFF; for a non-terminal run a WebSocket streams per-node
+// + run transitions onto the canvas, and the query polls to backfill node I/O.
 export default function RunDetailPage({ params }: { params: { id: string } }) {
-  const { data, isLoading, isError } = useQuery({
+  const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null);
+
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ["run", params.id],
     queryFn: () => getRun(params.id),
+    // Poll while the run is in flight to backfill per-node input/output JSON
+    // (the lean live-event envelopes don't carry I/O); stop once terminal.
+    // In-background polling so I/O still backfills in an unfocused tab.
+    refetchInterval: (query) =>
+      isTerminalStatus(query.state.data?.run.status) ? false : 2000,
+    refetchIntervalInBackground: true,
   });
 
   // Only open the socket for a run that's still in flight.
@@ -29,6 +39,12 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
 
   const liveNodes = useRunStore((s) => s.nodes);
   const liveStatus = useRunStore((s) => s.status);
+
+  // When the WebSocket reports the run terminal (ahead of the polling query),
+  // refetch once so the final per-node I/O is available immediately.
+  React.useEffect(() => {
+    if (liveStatus && isTerminalStatus(liveStatus)) void refetch();
+  }, [liveStatus, refetch]);
   const liveError = useRunStore((s) => s.error);
   const liveFinishedAt = useRunStore((s) => s.finishedAt);
   const connection = useRunStore((s) => s.connection);
@@ -51,6 +67,10 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
   for (const n of data?.node_runs ?? []) {
     statuses[overlay(n).node_id] = overlay(n).status;
   }
+
+  // The node backing the drawer — merged so its status/timing stay live.
+  const selectedRaw = data?.node_runs.find((n) => n.node_id === selectedNodeId);
+  const selectedNode = selectedRaw ? overlay(selectedRaw) : null;
 
   return (
     <div className="mx-auto w-full max-w-5xl">
@@ -98,7 +118,12 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
 
           {data.dag && data.dag.nodes.length > 0 ? (
             <Card className="mb-4 h-[440px] overflow-hidden p-0">
-              <RunCanvas dag={data.dag} statuses={statuses} />
+              <RunCanvas
+                dag={data.dag}
+                statuses={statuses}
+                selectedNodeId={selectedNodeId}
+                onSelectNode={setSelectedNodeId}
+              />
             </Card>
           ) : null}
 
@@ -106,9 +131,11 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
             {data.node_runs.map((raw) => {
               const n = overlay(raw);
               return (
-                <div
+                <button
+                  type="button"
                   key={n.id}
-                  className="flex items-center justify-between gap-3 px-4 py-3 text-sm"
+                  onClick={() => setSelectedNodeId(n.node_id)}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left text-sm transition-colors hover:bg-muted/50"
                 >
                   <div className="min-w-0">
                     <div className="truncate font-medium">{n.node_id}</div>
@@ -119,7 +146,7 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
                     </div>
                   </div>
                   <StatusBadge status={n.status} />
-                </div>
+                </button>
               );
             })}
             {data.node_runs.length === 0 ? (
@@ -128,6 +155,8 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
               </div>
             ) : null}
           </Card>
+
+          <NodeDrawer node={selectedNode} onClose={() => setSelectedNodeId(null)} />
         </>
       )}
     </div>
