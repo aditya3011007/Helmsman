@@ -205,7 +205,28 @@ The browser UI is a **Next.js 14 (App Router)** app (`services/frontend`, `:3000
 - **State (ADR-026).** TanStack Query owns server state (workflows, runs); Zustand owns the React Flow editor working-copy (nodes/edges/selection/dirty). Save = serialize the canvas → DAG JSON → `PUT /workflows/:id`.
 - **Registry-driven editor.** The node palette, the per-node config side-panel (a zod→form-field mapper introspects each type's `configSchema`), and client-side cycle warning (`detectCycle`) all derive from the **`@helmsman/shared-types` registry** — the single source of truth shared with the gateway validator and the Go executors. Adding a node type stays a shared-types-only change (the plugin spirit, §8).
 - **DAG round-trip.** The canvas serializes to the exact `dagSchema` shape and reloads identically; the gateway's server-side validator remains authoritative on save. New in Sprint 9: gateway `GET /runs` + `GET /runs/:id` back the Runs list + detail.
-- The manual **Run** button + live per-node execution view (WebSocket) is Sprint 10.
+- The manual **Run** button + live per-node execution view (WebSocket) landed in Sprint 10 — see §7c.
+
+## 7c. Live execution / event bus (Sprint 10 / ADR-027 + ADR-028)
+
+Clicking **Run** executes the workflow and the canvas animates every node transition live. The path keeps the gateway the only public surface (the BFF principle extends to WebSockets).
+
+```
+ worker / engine                gateway                         browser (Next app)
+ ───────────────                ───────                         ──────────────────
+ store.UpdateNodeRun ┐
+ store.FinishRun     ├─PUBLISH─► subscribeRunEvents ──io.to(   POST /api/ws-ticket ──► (BFF) ──► POST /auth/ws-ticket
+   (every status      │  helmsman   (1 per gateway)   run:<id>)                                  mint 60s single-use
+    transition)       │  :run:events                   .emit  ◄─Socket.io(/ws)── useRunSocket    ticket in Redis
+                      │                                'run:event'   auth:{ticket}  (GETDEL handshake)
+ POST /workflows/:id/run ─create skeleton + RPUSH helmsman:runs:pending─► engine `serve` dispatcher drains it
+```
+
+- **Trigger (`POST /workflows/:id/run`).** Reuses the Sprint-7 dispatch seam verbatim: create the run skeleton (`runs` + `node_runs`) + `RPUSH helmsman:runs:pending`; the engine `serve` dispatcher (already `BLPOP`-ing that list for webhook/cron) drains it. No new execution path.
+- **Event bus (ADR-028).** Every node/run status write funnels through `store.UpdateNodeRun` / `store.FinishRun`, which `RETURNING` the row and emit a JSON envelope on the Redis pub/sub channel `helmsman:run:events` (worker = node events incl. `skipped`; dispatcher = run terminal). Publishing from the store gives **exactly-once** capture with zero changes to the processor/dispatcher. It is **best-effort**: a dropped event never affects the committed row — the gateway replays a **snapshot** of current state when a client subscribes (and again on reconnect), so any gap self-heals.
+- **Fan-out + rooms.** The gateway runs one `subscribeRunEvents` loop and re-emits each envelope into the Socket.io room `run:<run_id>`. A client `subscribe`s to a run after the gateway authorizes ownership (`getRunForUser`; cross-user → `subscribe:error`, no existence leak), then receives `run:snapshot` followed by live `run:event` deltas.
+- **WS auth (ADR-027).** The browser can't attach the httpOnly JWT to a cross-origin handshake, so it mints a **60-second single-use ticket** through the Next BFF (`POST /api/ws-ticket` → gateway `POST /auth/ws-ticket`, `requireAuth`), stored in Redis and consumed via atomic `GETDEL` in the Socket.io handshake middleware. Reconnects re-mint (socket.io function-`auth`), so the JWT never enters JS — preserving ADR-025.
+- **Frontend.** The run view **reuses** the editor canvas read-only (`RunCanvas` + `WorkflowNode` + `dagToFlow`), overlaying per-node status from a Zustand run store (Framer-Motion pulse/green/red; animated edges on the active front). A node-click drawer shows real `input_json`/`output_json` (backfilled from `GET /runs/:id`, which also returns the run's pinned-version DAG for layout). Finished runs render statically with an optional deterministic **Replay**; non-terminal runs open the socket.
 
 ## 8. Plugin architecture
 

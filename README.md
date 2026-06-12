@@ -102,7 +102,21 @@ make up                       # (post-Sprint 1) bring up the full stack
 make seed                     # (post-Sprint 1) seed a demo user + sample workflow
 ```
 
-When the frontend lands in Sprint 9, the visual editor will be at `http://localhost:3000`.
+The visual editor is at `http://localhost:3000` (demo login `demo@helmsman.local` / `helmsman-demo-dev-only`).
+
+---
+
+## Live execution view (Sprint 10) ✨
+
+Click **Run** on a workflow and watch it execute **node-by-node, live** — the canvas streams every state transition over a WebSocket and animates it. A 3-way fan-out lights up in parallel; the active execution front animates along the edges; clicking any node opens a drawer with its real input/output JSON.
+
+| Parallel fan-out, mid-flight | Completed, all-green |
+|---|---|
+| ![fan-out](docs/demo/01-showcase-fanout.png) | ![complete](docs/demo/02-showcase-complete.png) |
+| **Per-node I/O drawer** | **Resilient: live reconnect** |
+| ![drawer](docs/demo/03-node-io-drawer.png) | ![reconnecting](docs/demo/04-reconnecting.png) |
+
+**How it works (the BFF-safe path):** the worker/engine publish each node/run transition on a Redis channel (`helmsman:run:events`); the gateway runs one subscriber and fans events into a per-run Socket.io room. The browser authenticates the socket with a 60-second single-use ticket minted through the Next BFF — the JWT never leaves its httpOnly cookie ([ADR-027](.helm/DECISIONS.md) / [ADR-028](.helm/DECISIONS.md)). The "Showcase: parallel pipeline" workflow above is seeded by `make seed`.
 
 ---
 
@@ -177,8 +191,7 @@ See [PROGRESS.md](.helm/PROGRESS.md) for the full sprint board.
 | 7 — Triggers: webhook + cron | ✅ |
 | 8 — AI node service (LLM failover) | ✅ |
 | 9 — Frontend: visual editor (React Flow) | ✅ |
-| 9 — Frontend: visual editor | ⬜ |
-| 10 — Live execution view | ⬜ |
+| 10 — Live execution view (WebSocket, animated nodes) | ✅ |
 | 11 — Plugin system + credentials + observability | ⬜ |
 | 12 — K8s (kind) + Terraform plan + load test + polish | ⬜ |
 
