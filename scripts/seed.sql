@@ -59,4 +59,55 @@ VALUES (
 )
 ON CONFLICT (workflow_id, version) DO NOTHING;
 
+-- ─── Demo workflow #2: the live-execution showcase (Sprint 10 / S10-08) ──────
+-- An 11-node, multi-level DAG with a 3-way fan-out and a 3-way join, paced by
+-- action.delay nodes so the live canvas animates node-by-node for a few
+-- seconds — the README demo-GIF subject. Uses only trigger.manual /
+-- action.delay / action.transform with static mappings, so it runs all-green
+-- in the demo stack with no external dependency.
+INSERT INTO workflows (id, user_id, name)
+VALUES (
+  '00000000-0000-0000-0000-0000000000a1'::uuid,
+  '00000000-0000-0000-0000-000000000001'::uuid,
+  'Showcase: parallel pipeline (live demo)'
+)
+ON CONFLICT (id) DO NOTHING;
+
+INSERT INTO workflow_versions (id, workflow_id, version, dag_json)
+VALUES (
+  '00000000-0000-0000-0000-0000000000b1'::uuid,
+  '00000000-0000-0000-0000-0000000000a1'::uuid,
+  1,
+  $${
+    "nodes": [
+      {"id": "trigger",  "type": "trigger.manual",   "position": {"x": 40,   "y": 200}, "config": {}},
+      {"id": "fan_a",    "type": "action.delay",      "position": {"x": 280,  "y": 40},  "config": {"delayMs": 600}},
+      {"id": "fan_b",    "type": "action.delay",      "position": {"x": 280,  "y": 200}, "config": {"delayMs": 900}},
+      {"id": "fan_c",    "type": "action.delay",      "position": {"x": 280,  "y": 360}, "config": {"delayMs": 1200}},
+      {"id": "map_a",    "type": "action.transform",  "position": {"x": 540,  "y": 40},  "config": {"mapping": {"branch": "a"}}},
+      {"id": "map_b",    "type": "action.transform",  "position": {"x": 540,  "y": 200}, "config": {"mapping": {"branch": "b"}}},
+      {"id": "map_c",    "type": "action.transform",  "position": {"x": 540,  "y": 360}, "config": {"mapping": {"branch": "c"}}},
+      {"id": "join",     "type": "action.transform",  "position": {"x": 800,  "y": 200}, "config": {"mapping": {"merged": true}}},
+      {"id": "settle",   "type": "action.delay",      "position": {"x": 1040, "y": 200}, "config": {"delayMs": 700}},
+      {"id": "finalize", "type": "action.transform",  "position": {"x": 1300, "y": 200}, "config": {"mapping": {"step": "final"}}},
+      {"id": "done",     "type": "action.transform",  "position": {"x": 1560, "y": 200}, "config": {"mapping": {"done": true}}}
+    ],
+    "edges": [
+      {"source": "trigger", "target": "fan_a"},
+      {"source": "trigger", "target": "fan_b"},
+      {"source": "trigger", "target": "fan_c"},
+      {"source": "fan_a", "target": "map_a"},
+      {"source": "fan_b", "target": "map_b"},
+      {"source": "fan_c", "target": "map_c"},
+      {"source": "map_a", "target": "join"},
+      {"source": "map_b", "target": "join"},
+      {"source": "map_c", "target": "join"},
+      {"source": "join", "target": "settle"},
+      {"source": "settle", "target": "finalize"},
+      {"source": "finalize", "target": "done"}
+    ]
+  }$$::jsonb
+)
+ON CONFLICT (workflow_id, version) DO NOTHING;
+
 COMMIT;
