@@ -14,7 +14,9 @@ import { Card, CardContent } from "@/components/ui/card";
 import { getRun, type NodeRun } from "@/lib/api/runs";
 import { isTerminalStatus, useRunStore } from "@/lib/run/store";
 import { useRunSocket } from "@/lib/run/use-run-socket";
+import { useReplay } from "@/lib/run/use-replay";
 import { formatDuration, formatTimestamp } from "@/lib/format";
+import { Play } from "lucide-react";
 
 // Run detail with LIVE updates + per-node I/O drawer (Sprint 10). The initial
 // state loads via the BFF; for a non-terminal run a WebSocket streams per-node
@@ -68,6 +70,12 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
     statuses[overlay(n).node_id] = overlay(n).status;
   }
 
+  // History replay (S10-06) — only offered for a finished run. While
+  // replaying, its overlay statuses drive the canvas instead of the real ones.
+  const { replayStatuses, isReplaying, replay } = useReplay(data?.node_runs);
+  const canvasStatuses = replayStatuses ?? statuses;
+  const canReplay = !live && isTerminalStatus(status);
+
   // The node backing the drawer — merged so its status/timing stay live.
   const selectedRaw = data?.node_runs.find((n) => n.node_id === selectedNodeId);
   const selectedNode = selectedRaw ? overlay(selectedRaw) : null;
@@ -92,6 +100,17 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
             action={
               <div className="flex items-center gap-3">
                 {live ? <ConnectionDot state={connection} /> : null}
+                {canReplay ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void replay()}
+                    disabled={isReplaying}
+                  >
+                    <Play className="h-4 w-4" />
+                    {isReplaying ? "Replaying…" : "Replay"}
+                  </Button>
+                ) : null}
                 <StatusBadge status={status} />
               </div>
             }
@@ -120,7 +139,7 @@ export default function RunDetailPage({ params }: { params: { id: string } }) {
             <Card className="mb-4 h-[440px] overflow-hidden p-0">
               <RunCanvas
                 dag={data.dag}
-                statuses={statuses}
+                statuses={canvasStatuses}
                 selectedNodeId={selectedNodeId}
                 onSelectNode={setSelectedNodeId}
               />
@@ -173,14 +192,18 @@ function Meta({ label, value }: { label: string; value: string }) {
 }
 
 function ConnectionDot({ state }: { state: string }) {
-  const live = state === "connected";
+  const { dot, label } =
+    state === "connected"
+      ? { dot: "bg-emerald-500", label: "Live" }
+      : state === "disconnected"
+        ? { dot: "bg-red-500", label: "Disconnected" }
+        : state === "reconnecting"
+          ? { dot: "bg-amber-500 animate-pulse", label: "Reconnecting…" }
+          : { dot: "bg-amber-500", label: "Connecting…" };
   return (
     <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-      <span
-        className={`h-2 w-2 rounded-full ${live ? "bg-emerald-500" : "bg-amber-500"}`}
-        aria-hidden
-      />
-      {live ? "Live" : "Connecting…"}
+      <span className={`h-2 w-2 rounded-full ${dot}`} aria-hidden />
+      {label}
     </span>
   );
 }

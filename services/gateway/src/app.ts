@@ -84,6 +84,12 @@ export function buildApp(): BuiltApp {
   const io = new SocketIOServer(httpServer, {
     cors: { origin: '*' },
     path: '/ws',
+    // Snappier dead-connection detection for the live view: a client that
+    // drops off the network is declared disconnected within ~pingInterval +
+    // pingTimeout (~8s) so the browser flips to "Reconnecting" promptly
+    // (Sprint 10 / S10-07) rather than waiting out the 45s defaults.
+    pingInterval: 5000,
+    pingTimeout: 5000,
   });
   // Sprint 10 / ADR-027/028: ticket-authed handshake + per-run room
   // subscribe/snapshot handlers. The redis→room fan-out subscriber is

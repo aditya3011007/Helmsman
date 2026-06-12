@@ -37,49 +37,45 @@ export function useRunSocket(runId: string | null, enabled = true): void {
   React.useEffect(() => {
     if (!runId || !enabled) return;
 
-    let cancelled = false;
-    let socket: Socket | undefined;
-
     reset(runId);
 
-    void (async () => {
-      // 1. Mint a single-use ticket through the BFF.
-      let ticket: string;
-      try {
-        const res = await fetch("/api/ws-ticket", { method: "POST" });
-        if (!res.ok) throw new Error(`ticket ${res.status}`);
-        ticket = (await res.json()).ticket;
-      } catch {
-        if (!cancelled) setConnection("disconnected");
-        return;
-      }
-      if (cancelled) return;
+    // `auth` is a FUNCTION so socket.io re-evaluates it before EVERY
+    // (re)connection attempt — minting a fresh single-use ticket each time
+    // (the prior one is consumed by the handshake's GETDEL). This is what
+    // makes reconnection work with single-use tickets (ADR-027 / S10-07).
+    const socket: Socket = io(WS_URL, {
+      path: "/ws",
+      transports: ["websocket"],
+      reconnection: true,
+      reconnectionAttempts: 10,
+      forceNew: true,
+      auth: (cb) => {
+        fetch("/api/ws-ticket", { method: "POST" })
+          .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+          .then(({ ticket }) => cb({ ticket }))
+          // Empty ticket → handshake rejects → socket.io retries (bounded).
+          .catch(() => cb({ ticket: "" }));
+      },
+    });
 
-      // 2. Open the socket with the ticket in the handshake.
-      socket = io(WS_URL, {
-        path: "/ws",
-        transports: ["websocket"],
-        auth: { ticket },
-        reconnection: false, // re-mint reconnect lands in S10-07
-        forceNew: true,
-      });
-
-      socket.on("connect", () => {
-        setConnection("connected");
-        socket?.emit("subscribe", { run_id: runId });
-      });
-      socket.on("run:snapshot", (snap: RunSnapshot) => applySnapshot(snap));
-      socket.on("run:event", (evt: NodeEventEnvelope | RunEventEnvelope) => {
-        if (evt.kind === "node") applyNodeEvent(evt);
-        else if (evt.kind === "run") applyRunEvent(evt);
-      });
-      socket.on("connect_error", () => setConnection("disconnected"));
-      socket.on("disconnect", () => setConnection("disconnected"));
-    })();
+    socket.on("connect", () => {
+      // Re-subscribe on every (re)connect; the gateway replays a fresh
+      // snapshot, which is the reconciliation point after a drop.
+      setConnection("connected");
+      socket.emit("subscribe", { run_id: runId });
+    });
+    socket.on("run:snapshot", (snap: RunSnapshot) => applySnapshot(snap));
+    socket.on("run:event", (evt: NodeEventEnvelope | RunEventEnvelope) => {
+      if (evt.kind === "node") applyNodeEvent(evt);
+      else if (evt.kind === "run") applyRunEvent(evt);
+    });
+    // Drop → the manager will retry (reconnection: true).
+    socket.on("disconnect", () => setConnection("reconnecting"));
+    socket.io.on("reconnect_attempt", () => setConnection("reconnecting"));
+    socket.io.on("reconnect_failed", () => setConnection("disconnected"));
 
     return () => {
-      cancelled = true;
-      socket?.close();
+      socket.close();
     };
   }, [
     runId,
