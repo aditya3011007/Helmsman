@@ -57,7 +57,16 @@ test("live run: click Run → canvas streams to all-green", async ({ page }) => 
   // The read-only run canvas renders the graph (3 nodes) — S10-03.
   await expect(page.locator(".react-flow__node")).toHaveCount(3);
 
-  // Mid-flight screenshot (the delay node gives a visible running window).
+  // S10-04: while a node has succeeded but its downstream is still running,
+  // the connecting edge animates (active front). The delay node keeps this
+  // window open long enough to observe + screenshot.
+  // toBeAttached (not toBeVisible): the edge is an SVG <g>, whose visibility
+  // heuristic is unreliable; presence in the DOM is the real signal.
+  await expect(page.locator(".react-flow__edge.animated").first()).toBeAttached({
+    timeout: 10000,
+  });
+
+  // Mid-flight screenshot (animated active-front edge + mixed node states).
   await page.screenshot({ path: "test-results/live-run-midflight.png" });
 
   // The run streams to terminal success: the run-level badge + all 3 node
