@@ -4,6 +4,14 @@
 // implementing Executor and registering against a fresh string id —
 // no engine-core code changes required. This is the plugin seam the
 // master prompt §10.5 / ADR-010 calls out.
+//
+// This package is the runtime (Go) half of the node-plugin contract
+// formalized in ADR-029. The declarative half lives in
+// packages/shared-types (the NODE_TYPES registry: type + category +
+// zod configSchema). A node type is added by touching ONLY those two
+// surfaces — never internal/dag, internal/runner, internal/worker, the
+// gateway routes, or any frontend component. The full contributor guide
+// is docs/PLUGINS.md; action.template is the reference plugin.
 package exec
 
 import (
