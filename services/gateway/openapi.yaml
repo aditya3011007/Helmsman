@@ -966,6 +966,77 @@ paths:
         '204': { description: Deleted. Publishes on helmsman:schedules:changed so the engine drops the in-process goroutine. }
         '404': { description: Not found or not owned. }
 
+  /credentials:
+    get:
+      tags: [credentials]
+      summary: List the authed user's credentials (metadata only — never the value, Sprint 11)
+      security: [{ bearerAuth: [] }]
+      responses:
+        '200':
+          description: Credential metadata.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [credentials]
+                properties:
+                  credentials:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string, format: uuid }
+                        name: { type: string }
+                        type: { type: string }
+                        created_at: { type: string, format: date-time }
+        '401': { description: 'Missing or invalid bearer token.' }
+    post:
+      tags: [credentials]
+      summary: Create a credential (value is encrypted at rest with AES-256-GCM, ADR-030)
+      description: The plaintext `value` is encrypted immediately and never returned by any endpoint.
+      security: [{ bearerAuth: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, type, value]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 200 }
+                type: { type: string, minLength: 1, maxLength: 64, example: bearer }
+                value: { type: string, minLength: 1, maxLength: 8192 }
+      responses:
+        '201':
+          description: Created (metadata only — no value echoed back).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  credential:
+                    type: object
+                    properties:
+                      id: { type: string, format: uuid }
+                      name: { type: string }
+                      type: { type: string }
+                      created_at: { type: string, format: date-time }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '409': { description: 'A credential with that name already exists.' }
+        '422': { $ref: '#/components/schemas/ValidationError' }
+
+  /credentials/{id}:
+    delete:
+      tags: [credentials]
+      summary: Delete a credential (user-scoped)
+      security: [{ bearerAuth: [] }]
+      parameters:
+        - { in: path, name: id, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: 'Deleted.' }
+        '401': { description: 'Missing or invalid bearer token.' }
+        '404': { description: 'Not found or not owned by the authed user.' }
+
   /health:
     get:
       tags: [ops]

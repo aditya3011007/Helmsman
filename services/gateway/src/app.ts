@@ -11,6 +11,7 @@ import { healthRouter } from './routes/health.js';
 import { metricsRouter } from './metrics.js';
 import { workflowsRouter } from './workflows/routes.js';
 import { runsRouter } from './runs/routes.js';
+import { credentialsRouter } from './credentials/routes.js';
 import { webhooksRouter, workflowWebhooksRouter } from './webhooks/routes.js';
 import { hooksRouter } from './hooks/routes.js';
 import { schedulesRouter, workflowSchedulesRouter } from './schedules/routes.js';
@@ -66,6 +67,7 @@ export function buildApp(): BuiltApp {
   app.use('/schedules', schedulesRouter);
   app.use('/workflows', workflowsRouter);
   app.use('/runs', runsRouter);
+  app.use('/credentials', credentialsRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ error: 'not_found' });

@@ -149,6 +149,9 @@ services:
       JWT_ACCESS_TTL: ${JWT_ACCESS_TTL:-15m}
       JWT_REFRESH_TTL: ${JWT_REFRESH_TTL:-7d}
       RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-100}
+      # AES-256-GCM key for credentials at rest (ADR-030). Dev default; override
+      # in prod. Must be base64 of 32 bytes.
+      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-kWdxT0dJta+Z0FWtlGDuqSotP92f7/9A1WONuTe99P4=}
     ports:
       # Host 4001 → container 4000 (avoids collision with a local service on 4000).
       - "${GATEWAY_PORT:-4001}:4000"

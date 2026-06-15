@@ -16,6 +16,12 @@ const envSchema = z.object({
   JWT_ACCESS_TTL: z.string().default('15m'),
   JWT_REFRESH_TTL: z.string().default('7d'),
 
+  // AES-256-GCM key for credentials at rest (Sprint 11 / ADR-030). Base64 of
+  // exactly 32 bytes. Validated to decode to 32 bytes in credentials/crypto.ts.
+  CREDENTIALS_ENCRYPTION_KEY: z
+    .string()
+    .min(44, 'CREDENTIALS_ENCRYPTION_KEY must be base64 of 32 bytes (≥44 chars)'),
+
   RATE_LIMIT_PER_MIN: z.coerce.number().int().positive().default(100),
 });
 

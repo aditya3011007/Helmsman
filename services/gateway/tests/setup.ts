@@ -15,6 +15,9 @@ process.env.JWT_SECRET ??= 'a-test-secret-only-used-in-the-vitest-process';
 process.env.JWT_ACCESS_TTL ??= '15m';
 process.env.JWT_REFRESH_TTL ??= '7d';
 
+// AES-256-GCM credentials key (ADR-030) — base64 of 32 bytes, test-only.
+process.env.CREDENTIALS_ENCRYPTION_KEY ??= 'kWdxT0dJta+Z0FWtlGDuqSotP92f7/9A1WONuTe99P4=';
+
 // Functional tests share one IP (127.0.0.1) + one redis DB (15), so the
 // global per-IP limiter would otherwise throttle the suite itself — and
 // flakily so, since files run in parallel and back-to-back reruns share the
