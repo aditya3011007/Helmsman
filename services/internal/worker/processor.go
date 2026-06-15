@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/helmsman/helmsman/internal/backoff"
+	"github.com/helmsman/helmsman/internal/credentials"
 	"github.com/helmsman/helmsman/internal/dag"
 	"github.com/helmsman/helmsman/internal/exec"
 	"github.com/helmsman/helmsman/internal/jobs"
@@ -40,6 +41,10 @@ type ProcessorStore interface {
 	UpdateNodeRun(ctx context.Context, id uuid.UUID, p store.UpdateNodeRunParams) error
 	FinishRun(ctx context.Context, runID uuid.UUID, status, errMsg string) error
 	InsertRetryNodeRun(ctx context.Context, runID uuid.UUID, nodeID, nodeType string, attempt int) (*store.NodeRun, error)
+	// GetCredentialForWorkflowOwner loads a credential scoped to the run's
+	// workflow owner (Sprint 11 / S11-04). Returns store.ErrNotFound when the
+	// credential doesn't exist or isn't owned by the workflow's user.
+	GetCredentialForWorkflowOwner(ctx context.Context, workflowID, credentialID uuid.UUID) (*store.Credential, error)
 }
 
 // JoinHook is the dispatcher subset the processor calls after a node
@@ -267,6 +272,15 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 		nr.StartedAt = &nowT
 	}
 
+	// Sprint 11 / S11-04: resolve a credential reference (config.credentialId)
+	// into the executor's config. Done AFTER input_json was persisted above so
+	// the decrypted secret never lands in node_runs — only the credentialId
+	// reference does. The injected header is request-side only (not echoed in
+	// the executor's output).
+	if err := p.injectCredential(ctx, run, cfgMap, logger); err != nil {
+		return p.failPersistAndJoin(ctx, dg, j, nr, err, inputJSON, logger, d)
+	}
+
 	// Dispatch to the executor with the per-attempt timeout.
 	executor, ok := p.registry.Get(node.Type)
 	if !ok {
@@ -359,6 +373,62 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 	}
 	logger.Info("node executed", "status", "success", "duration_ms", dur.Milliseconds())
 	return store.NodeSuccess, p.ackOrErr(ctx, d, logger)
+}
+
+// injectCredential resolves config["credentialId"] (if present) into the
+// executor's config: it loads the credential scoped to the run's workflow
+// owner, decrypts it, and injects the secret per credential type. Returns a
+// permanent error for a bad/missing/unsupported credential (the run should
+// fail clearly rather than silently send no auth); a transient (DB) error
+// otherwise. No-op when the node carries no credentialId.
+//
+// The secret is injected into cfg ONLY after input_json was persisted, so it
+// is never written to node_runs. v1 supports type "bearer" (Authorization:
+// Bearer <secret>) and "header" (Authorization: <secret>).
+func (p *Processor) injectCredential(
+	ctx context.Context, run *store.Run, cfg map[string]any, logger *slog.Logger,
+) error {
+	raw, ok := cfg["credentialId"]
+	if !ok || raw == nil {
+		return nil
+	}
+	credID, ok := raw.(string)
+	if !ok || credID == "" {
+		return nil
+	}
+	id, err := uuid.Parse(credID)
+	if err != nil {
+		return exec.Permanentf(exec.ClassConfig, "invalid credentialId %q", credID)
+	}
+
+	cred, err := p.store.GetCredentialForWorkflowOwner(ctx, run.WorkflowID, id)
+	if errors.Is(err, store.ErrNotFound) {
+		return exec.Permanentf(exec.ClassConfig, "credential %s not found or not owned by this workflow", credID)
+	}
+	if err != nil {
+		return err // operational (e.g. DB blip) → transient retry
+	}
+
+	secret, err := credentials.Decrypt(cred.EncryptedValue)
+	if err != nil {
+		return exec.Permanent(exec.ClassConfig, fmt.Errorf("credential %s: %w", credID, err))
+	}
+
+	headers, _ := cfg["headers"].(map[string]any)
+	if headers == nil {
+		headers = map[string]any{}
+	}
+	switch cred.Type {
+	case "bearer":
+		headers["Authorization"] = "Bearer " + secret
+	case "header":
+		headers["Authorization"] = secret
+	default:
+		return exec.Permanentf(exec.ClassConfig, "unsupported credential type %q for node credential injection", cred.Type)
+	}
+	cfg["headers"] = headers
+	logger.Debug("credential injected", "credential_id", credID, "type", cred.Type)
+	return nil
 }
 
 // cancelNodeAndFinalize handles the S06-06 cancellation path. The

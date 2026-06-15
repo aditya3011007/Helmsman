@@ -27,6 +27,7 @@ type fakeStore struct {
 	runs     map[uuid.UUID]*store.Run
 	versions map[uuid.UUID]*store.WorkflowVersion
 	nodeRuns map[uuid.UUID]*store.NodeRun // keyed by node_run.ID
+	creds    map[uuid.UUID]*store.Credential
 
 	updateCalls []store.UpdateNodeRunParams
 	finishCalls []finishCall
@@ -43,7 +44,19 @@ func newFakeStore() *fakeStore {
 		runs:     map[uuid.UUID]*store.Run{},
 		versions: map[uuid.UUID]*store.WorkflowVersion{},
 		nodeRuns: map[uuid.UUID]*store.NodeRun{},
+		creds:    map[uuid.UUID]*store.Credential{},
 	}
+}
+
+func (f *fakeStore) GetCredentialForWorkflowOwner(_ context.Context, _, credentialID uuid.UUID) (*store.Credential, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	c, ok := f.creds[credentialID]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	cp := *c
+	return &cp, nil
 }
 
 func (f *fakeStore) LoadRun(_ context.Context, runID uuid.UUID) (*store.Run, error) {

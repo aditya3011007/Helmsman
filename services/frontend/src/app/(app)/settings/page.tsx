@@ -8,6 +8,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { CredentialsCard } from "@/components/settings/credentials-card";
 import { getCurrentUser } from "@/lib/session";
 
 export const metadata = { title: "Settings · Helmsman" };
@@ -40,16 +41,7 @@ export default async function SettingsPage() {
         </CardContent>
       </Card>
 
-      <Card>
-        <CardHeader>
-          <CardTitle className="text-lg">Credentials</CardTitle>
-        </CardHeader>
-        <CardContent className="text-sm text-muted-foreground">
-          Encrypted storage for free-tier API keys (used by HTTP nodes) is
-          implemented in a later sprint. Your LLM provider keys live in the
-          server&apos;s environment for now.
-        </CardContent>
-      </Card>
+      <CredentialsCard />
     </div>
   );
 }

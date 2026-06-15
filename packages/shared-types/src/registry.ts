@@ -70,6 +70,10 @@ const actionHttpConfig = z
     headers: httpHeaders,
     body: z.unknown().optional(),
     timeoutMs: z.number().int().positive().max(60_000).default(15_000),
+    /** Optional stored-credential id (Sprint 11 / S11-04). The worker loads +
+     * decrypts it and injects the secret per the credential's type (e.g. a
+     * bearer Authorization header) — the secret never appears in the DAG. */
+    credentialId: z.string().uuid().optional(),
     retry: retryConfig.optional(),
   })
   .strict();

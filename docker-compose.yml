@@ -288,6 +288,9 @@ services:
       # nodes just fail transiently per ADR-023).
       AI_SERVICE_URL: ${AI_SERVICE_URL:-http://ai-service:4200}
       AI_TIMEOUT_MS: ${AI_TIMEOUT_MS:-30000}
+      # Sprint 11 / S11-04: same AES key as the gateway so the worker can
+      # decrypt credentials referenced by action.http nodes (ADR-030).
+      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-kWdxT0dJta+Z0FWtlGDuqSotP92f7/9A1WONuTe99P4=}
       # Consumer ID falls back to the container hostname (compose
       # generates unique hostnames per replica), so worker_id on each
       # node_runs row identifies which replica processed it.
