@@ -14,4 +14,5 @@ func RegisterBuiltins(r *Registry, triggerPayload any) {
 	r.Register("action.http", NewActionHTTP(nil))
 	r.Register("action.transform", NewActionTransform())
 	r.Register("action.delay", NewActionDelay())
+	r.Register("action.template", NewActionTemplate())
 }

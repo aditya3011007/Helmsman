@@ -13,6 +13,7 @@ var KnownNodeTypes = map[string]NodeCategory{
 	"action.http":      CategoryAction,
 	"action.transform": CategoryAction,
 	"action.delay":     CategoryAction,
+	"action.template":  CategoryAction,
 	"logic.branch":     CategoryLogic,
 	"ai.summarize":     CategoryAI,
 	"ai.classify":      CategoryAI,

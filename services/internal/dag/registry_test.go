@@ -23,13 +23,18 @@ func TestRegistry_InSyncWithSharedTypes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getwd: %v", err)
 	}
-	// services/engine/internal/dag → up 4 levels = repo root.
-	root := filepath.Join(wd, "..", "..", "..", "..")
+	// services/internal/dag → up 3 levels = repo root.
+	// (BUG-007: this was `..` ×4, which overshot to the repo's PARENT, so the
+	// file was never found and the whole consistency check silently SKIPPED —
+	// the Go↔shared-types registry sync was unenforced. Fixed to ×3, and a
+	// missing registry.ts is now a hard failure, not a skip.)
+	root := filepath.Join(wd, "..", "..", "..")
 	tsPath := filepath.Join(root, "packages", "shared-types", "src", "registry.ts")
 
 	raw, err := os.ReadFile(tsPath) //nolint:gosec // test-time read of repo path
 	if err != nil {
-		t.Skipf("could not read %s: %v", tsPath, err)
+		t.Fatalf("could not read the shared-types registry at %s — the "+
+			"Go↔TS consistency check cannot run: %v", tsPath, err)
 	}
 
 	// `type: 'X'` or `type: "X"`. Permissive whitespace.

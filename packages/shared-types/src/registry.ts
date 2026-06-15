@@ -97,6 +97,15 @@ const actionDelayConfig = z
   })
   .strict();
 
+const actionTemplateConfig = z
+  .object({
+    /** A template string; may contain `{{nodeId.field}}` references. Rendered
+     * against upstream outputs; the node outputs `{ rendered: string }`. */
+    template: z.string().min(1),
+    retry: retryConfig.optional(),
+  })
+  .strict();
+
 const aiCommonConfig = z.object({
   prompt: z.string().min(1),
   input: z.string().min(1),
@@ -139,6 +148,7 @@ export const NODE_TYPES: ReadonlyArray<NodeTypeDescriptor> = [
   { type: 'action.http', category: 'action', label: 'HTTP request', configSchema: actionHttpConfig },
   { type: 'action.transform', category: 'action', label: 'Transform / map', configSchema: actionTransformConfig },
   { type: 'action.delay', category: 'action', label: 'Delay', configSchema: actionDelayConfig },
+  { type: 'action.template', category: 'action', label: 'Template', configSchema: actionTemplateConfig },
   { type: 'logic.branch', category: 'logic', label: 'Conditional branch', configSchema: logicBranchConfig },
   { type: 'ai.summarize', category: 'ai', label: 'AI · Summarize', configSchema: aiSummarizeConfig },
   { type: 'ai.classify', category: 'ai', label: 'AI · Classify', configSchema: aiClassifyConfig },

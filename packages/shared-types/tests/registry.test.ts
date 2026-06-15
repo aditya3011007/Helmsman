@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { NODE_TYPES, getNodeDescriptor, listNodeTypes } from '../src/registry.js';
 
 describe('NODE_TYPES registry', () => {
-  it('exposes the 10 node types declared in master prompt §10.5 / Sprint 4', () => {
+  it('exposes the registered node types (Sprint 4 ten + Sprint 11 action.template)', () => {
     expect(listNodeTypes().sort()).toEqual([
       'action.delay',
       'action.http',
+      'action.template',
       'action.transform',
       'ai.classify',
       'ai.extract',
@@ -15,6 +16,15 @@ describe('NODE_TYPES registry', () => {
       'trigger.manual',
       'trigger.webhook',
     ]);
+  });
+
+  it('action.template (Sprint 11 plugin proof) requires a non-empty template string', () => {
+    const d = getNodeDescriptor('action.template')!;
+    expect(d.category).toBe('action');
+    expect(d.configSchema.safeParse({ template: 'Hello {{n1.name}}' }).success).toBe(true);
+    expect(d.configSchema.safeParse({ template: '' }).success).toBe(false);
+    expect(d.configSchema.safeParse({}).success).toBe(false);
+    expect(d.configSchema.safeParse({ template: 'x', extra: 1 }).success).toBe(false); // strict
   });
 
   it('every type id is unique', () => {
