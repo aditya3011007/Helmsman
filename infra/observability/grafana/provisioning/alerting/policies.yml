@@ -1,0 +1,14 @@
+# Helmsman — Grafana notification policy (Sprint 11 / S11-07), file-provisioned.
+# Routes every Helmsman alert to the no-op contact point. Provisioning the root
+# policy replaces Grafana's default; keep the receiver in sync with
+# contactpoints.yml.
+
+apiVersion: 1
+
+policies:
+  - orgId: 1
+    receiver: helmsman-noop
+    group_by: ["grafana_folder", "alertname"]
+    group_wait: 30s
+    group_interval: 5m
+    repeat_interval: 4h

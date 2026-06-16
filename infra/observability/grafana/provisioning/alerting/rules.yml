@@ -1,0 +1,174 @@
+# Helmsman — Grafana-managed alert rules (Sprint 11 / S11-07), file-provisioned.
+# No external Alertmanager: Grafana's own unified alerting evaluates these and
+# routes to the no-op contact point in contactpoints.yml (the real channel is a
+# prod concern). Every rule is wired to a signal that actually flows in this
+# stack:
+#   - run-failure-rate / gateway-5xx → Tempo metrics-generator span metrics
+#     (traces_spanmetrics_*, remote-written to Prometheus in S11-05).
+#   - worker up / DLQ depth → the worker's own /metrics (S11-07 exporter):
+#     `up{job="worker"}` + `helmsman_dlq_depth`.
+
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: helmsman-observability
+    folder: Helmsman
+    interval: 1m
+    rules:
+      # ── Run failure rate ───────────────────────────────────────────────
+      - uid: helmsman-run-failure-rate
+        title: Run node-failure rate elevated
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          area: runs
+        annotations:
+          summary: Worker node-execute error-span rate is elevated
+          description: >
+            rate of helmsman-worker `execute <node>` spans with status ERROR is
+            above 0.05/s over 5m — runs are failing nodes faster than usual.
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              expr: sum(rate(traces_spanmetrics_calls_total{service="helmsman-worker", span_name=~"execute.*", status_code="STATUS_CODE_ERROR"}[5m]))
+          - refId: C
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.05] }
+                  operator: { type: and }
+                  query: { params: [] }
+                  reducer: { type: last, params: [] }
+
+      # ── DLQ depth ──────────────────────────────────────────────────────
+      - uid: helmsman-dlq-depth
+        title: Dead-letter queue is non-empty
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          area: queue
+        annotations:
+          summary: Jobs have landed in the dead-letter stream
+          description: >
+            helmsman_dlq_depth > 0 for 5m — one or more node jobs exhausted
+            retries and were dead-lettered (helmsman:jobs:dlq). Inspect with
+            `docker compose run --rm engine-tools dlq inspect`.
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              expr: max(helmsman_dlq_depth)
+          - refId: C
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+                  operator: { type: and }
+                  query: { params: [] }
+                  reducer: { type: last, params: [] }
+
+      # ── Worker liveness ────────────────────────────────────────────────
+      - uid: helmsman-worker-down
+        title: Worker replica is down
+        condition: C
+        for: 2m
+        noDataState: NoData
+        execErrState: Error
+        labels:
+          severity: critical
+          area: worker
+        annotations:
+          summary: A worker replica is failing its Prometheus scrape
+          description: >
+            min(up{job="worker"}) < 1 for 2m — at least one worker replica is
+            unreachable. The fleet may be under-provisioned or a replica crashed.
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              expr: min(up{job="worker"})
+          - refId: C
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: lt, params: [1] }
+                  operator: { type: and }
+                  query: { params: [] }
+                  reducer: { type: last, params: [] }
+
+      # ── Gateway 5xx ────────────────────────────────────────────────────
+      - uid: helmsman-gateway-5xx
+        title: Gateway 5xx rate elevated
+        condition: C
+        for: 5m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          severity: warning
+          area: gateway
+        annotations:
+          summary: Gateway server error-span rate is elevated
+          description: >
+            rate of helmsman-gateway server spans with status ERROR (HTTP 5xx)
+            is above 0.05/s over 5m — the API is returning server errors.
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              editorMode: code
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+              expr: sum(rate(traces_spanmetrics_calls_total{service="helmsman-gateway", span_kind="SPAN_KIND_SERVER", status_code="STATUS_CODE_ERROR"}[5m]))
+          - refId: C
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: C
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0.05] }
+                  operator: { type: and }
+                  query: { params: [] }
+                  reducer: { type: last, params: [] }

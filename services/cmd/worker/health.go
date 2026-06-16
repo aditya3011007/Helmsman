@@ -9,6 +9,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/helmsman/helmsman/internal/store"
@@ -34,6 +35,10 @@ func startHealthServer(ctx context.Context, s *store.Store, rdb *redis.Client, l
 	h := &healthServer{rdb: rdb, store: s}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", h.handleHealth)
+	// Sprint 11 / S11-07: Prometheus scrape target on the same listener.
+	// Exposes default Go/process metrics (→ `up{job="worker"}`) plus the
+	// helmsman_dlq_depth gauge fed by startDLQDepthUpdater.
+	mux.Handle("/metrics", promhttp.Handler())
 	h.srv = &http.Server{
 		Addr:              addr,
 		Handler:           mux,

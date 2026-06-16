@@ -167,10 +167,19 @@ func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
-	// Embedded /health HTTP server (docker-compose healthcheck target).
+	// Embedded /health + /metrics HTTP server (docker-compose healthcheck
+	// target + Prometheus scrape target).
 	startHealthServer(runCtx, s, rdb, logger.With("role", "health"))
 
 	var wg sync.WaitGroup
+
+	// Sprint 11 / S11-07: keep the helmsman_dlq_depth gauge fresh for the
+	// DLQ-backlog alert. One updater per process.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		startDLQDepthUpdater(runCtx, rdb, logger.With("role", "dlq-metrics"))
+	}()
 
 	// Spawn N consumer goroutines, one per concurrency unit.
 	for i := 0; i < cfg.Concurrency; i++ {

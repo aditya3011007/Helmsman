@@ -24,6 +24,17 @@ if (!login.ok()) throw new Error(`grafana login failed: ${login.status()}`);
 const page = await ctx.newPage();
 await page.goto(`${base}${path}`, { waitUntil: 'networkidle' });
 await page.waitForTimeout(waitMs);
+
+// Optional: click an element by text first (e.g. to expand a collapsed group).
+if (process.env.CLICK_TEXT) {
+  try {
+    await page.getByText(process.env.CLICK_TEXT, { exact: false }).first().click({ timeout: 4000 });
+    await page.waitForTimeout(2000);
+  } catch {
+    /* not present */
+  }
+}
+
 await page.screenshot({ path: out, fullPage: false });
 console.log('wrote', out);
 await browser.close();

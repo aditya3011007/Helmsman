@@ -1,0 +1,19 @@
+# Helmsman — Grafana alerting contact point (Sprint 11 / S11-07).
+# A deliberate NO-OP sink: a webhook pointed at a black-hole URL nothing listens
+# on. v1 has no real notification channel (Slack/email/PagerDuty is a prod
+# concern + would need a secret); the point of S11-07 is that the RULES exist,
+# evaluate against real signals, and route somewhere. Swap this URL for a real
+# webhook to wire notifications.
+
+apiVersion: 1
+
+contactPoints:
+  - orgId: 1
+    name: helmsman-noop
+    receivers:
+      - uid: helmsman-noop-webhook
+        type: webhook
+        disableResolveMessage: false
+        settings:
+          url: http://localhost:9099/helmsman-alert-sink
+          httpMethod: POST

@@ -16,13 +16,17 @@ scrape_configs:
   - job_name: gateway            # Sprint 2 — Express + Socket.io exposes /metrics
     static_configs: [{ targets: ['gateway:4000'] }]
 
+  # Sprint 11 / S11-07 — worker fleet exposes /metrics on its health port
+  # (:8090). Docker's embedded DNS returns an A record per `worker` replica, so
+  # each replica becomes its own scrape target → `up{job="worker"}` (liveness
+  # alert) + `helmsman_dlq_depth` (DLQ-backlog alert).
+  - job_name: worker
+    dns_sd_configs: [{ names: ['worker'], type: 'A', port: 8090 }]
+
   # ───── Future scrape targets (uncomment as services land) ─────
   #
-  # - job_name: engine           # Sprint 4
-  #   static_configs: [{ targets: ['engine:4100'] }]
-  #
-  # - job_name: worker           # Sprint 5 (multiple replicas via DNS SRV)
-  #   dns_sd_configs: [{ names: ['worker'], type: 'A', port: 4101 }]
+  # - job_name: engine           # health-only today (:8091); add /metrics to scrape
+  #   static_configs: [{ targets: ['engine:8091'] }]
   #
   # - job_name: ai-service       # Sprint 8
   #   static_configs: [{ targets: ['ai-service:4200'] }]
