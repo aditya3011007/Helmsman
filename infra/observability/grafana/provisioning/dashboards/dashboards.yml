@@ -1,0 +1,17 @@
+# Helmsman — Grafana dashboard provisioning (Sprint 11 / S11-06).
+# Loads JSON dashboards from the json/ subfolder (kept separate so Grafana's
+# provider doesn't try to parse this YAML as a dashboard).
+
+apiVersion: 1
+
+providers:
+  - name: helmsman
+    orgId: 1
+    folder: Helmsman
+    type: file
+    disableDeletion: false
+    allowUiUpdates: true
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/provisioning/dashboards/json
+      foldersFromFilesStructure: false
