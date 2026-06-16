@@ -41,7 +41,7 @@ A workflow engine is a real distributed-systems problem: DAG execution, parallel
 | Primary DB | **PostgreSQL 16** + pgvector | Workflows, runs, users, vectors |
 | LLM providers | **Groq → Gemini → OpenRouter** (failover) | All free tier; no credit card |
 | Embeddings | `sentence-transformers/all-MiniLM-L6-v2` (local) | $0 forever |
-| Observability | OpenTelemetry → SigNoz (self-hosted) | Free |
+| Observability | OpenTelemetry → OTel Collector → Grafana **Tempo** (traces) · Prometheus (metrics) · Loki (logs), one Grafana | Free, self-hosted |
 | Containers | Docker + docker-compose | Local dev |
 | Orchestration | Kubernetes via [`kind`](https://kind.sigs.k8s.io/) | Local only — never paid cloud |
 | IaC | Terraform 1.6+ | Written + `plan`-clean (intentionally **never applied**) |
@@ -82,7 +82,7 @@ Helmsman is built under a **hard rule: no paid APIs, no paid clouds, ever.** Eve
                                   │ ai-service (Python) │
                                   │ Groq→Gemini→OR      │
                                   └────────────────────┘
-         OpenTelemetry → SigNoz (logs/metrics/traces)
+  OpenTelemetry traces → OTel Collector → Tempo · Prometheus (metrics) · Loki (logs) — one Grafana
 ```
 
 Full deep dive: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
@@ -139,7 +139,7 @@ helmsman/
 ├── infra/
 │   ├── k8s/              # kind manifests (Sprint 12A)
 │   ├── terraform/        # written + plan-only, never applied (Sprint 12B)
-│   └── observability/    # OTel + SigNoz config (Sprint 1 / 11)
+│   └── observability/    # Prometheus/Loki/Grafana + Tempo + OTel Collector (Sprint 1 / 11)
 ├── docs/
 │   └── ARCHITECTURE.md
 ├── scripts/
@@ -192,7 +192,7 @@ See [PROGRESS.md](.helm/PROGRESS.md) for the full sprint board.
 | 8 — AI node service (LLM failover) | ✅ |
 | 9 — Frontend: visual editor (React Flow) | ✅ |
 | 10 — Live execution view (WebSocket, animated nodes) | ✅ |
-| 11 — Plugin system + credentials + observability | ⬜ |
+| 11 — Plugin system + credentials + observability (OTel→Tempo) | ✅ |
 | 12 — K8s (kind) + Terraform plan + load test + polish | ⬜ |
 
 ---

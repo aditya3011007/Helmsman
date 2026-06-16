@@ -111,7 +111,7 @@ frontend canvas: each node animates pending → running → success/failed
                                   │ ai-service (Python) │
                                   │ Groq→Gemini→OR      │
                                   └────────────────────┘
-         OpenTelemetry → SigNoz (logs/metrics/traces)
+  OpenTelemetry traces → OTel Collector → Tempo · metrics → Prometheus · logs → Loki · all in Grafana (ADR-031)
 ```
 
 ## 5. Data model (Postgres) — initial
@@ -247,9 +247,34 @@ This is treated as a first-class architectural invariant ([ADR-001](../.helm/DEC
 - **`kind` for orchestration evidence** — Kubernetes manifests are written and verified on a local `kind` cluster. Real-cloud Kubernetes is out of scope by policy.
 - **Terraform plan-only** — IaC is written for `vpc / eks / rds / elasticache` and validated via `terraform validate` + `terraform plan` (with example tfvars and a local state backend). `terraform apply` is explicitly forbidden — documented as an intentional choice, not a missing capability.
 
-## 10. Observability (Sprint 11)
+## 10. Observability (Sprint 11 / ADR-031)
 
-OpenTelemetry SDKs in every service export logs, metrics, and traces to a self-hosted OTel collector → SigNoz. Dashboards: run throughput, node latency p50/p95, retry rate, per-provider AI call volume, queue depth, DLQ depth. Alerts: queue depth high, run failure rate high.
+One Grafana pane of glass for **metrics + logs + traces**, all self-hosted and free:
+
+- **Metrics** — Prometheus scrapes per-service `/metrics` (gateway `:4000`, worker fleet `:8090` via DNS-SD). The worker exposes `helmsman_dlq_depth` (live `XLEN` of the dead-letter stream) alongside default Go/process metrics.
+- **Logs** — Promtail ships container logs → Loki. A Loki→Tempo `derivedField` on `trace_id` jumps from a log line to its trace.
+- **Traces** — **OpenTelemetry** SDKs in all four services export OTLP/gRPC to **one OTel Collector** (`:4317`), which forwards spans to **Grafana Tempo** (local-disk block store). This realizes ADR-003's deferred "add Tempo at Sprint 11" note — it **amends, not supersedes**, the Prometheus/Loki/Grafana stack. Tempo's metrics-generator remote-writes span RED + service-graph metrics back into Prometheus, which feed the provisioned trace dashboards.
+
+**Cross-boundary trace propagation** is the headline. A run is a single distributed trace that crosses two process boundaries:
+
+```
+gateway HTTP span          engine: "dispatch run"  (trace root)
+  (own trace)                 │  injects W3C traceparent onto each node job
+                              ▼  (jobs.Job.TraceParent, via the queue producer —
+                       Redis Streams                the single stamping choke point)
+                              │
+                              ▼  worker extracts it → "execute <node>" span (child)
+                    worker: execute n1 ─► execute n2 ─► …   + otelsql DB spans
+                              │  otelhttp injects traceparent on the ai call
+                              ▼
+                    ai-service: "POST /ai/generate"  (FastAPI span, continues the trace)
+```
+
+The job field is **optional** (`omitempty`) so `jobs.SchemaVersion` stays 1 — a tracing-disabled producer emits byte-identical jobs, and a worker that receives no traceparent simply starts a root span.
+
+**Instrumentation:** gateway `@opentelemetry/sdk-node` (auto-instr http/express/ioredis/pg) loaded via `node --import` before app code; engine + worker share an `internal/telemetry` package (OTLP exporter + W3C propagator) plus `XSAM/otelsql` and manual `dispatch run` / `execute <node>` spans; ai-service `opentelemetry-instrumentation-fastapi` + `-httpx`.
+
+**Dashboards** (provisioned JSON): run dispatch rate/latency p50/p95/p99, per-node `execute` throughput + p95, service RED (rate/latency/errors). **Alerts** (Grafana-managed, file-provisioned, no external Alertmanager): run-failure-rate, gateway 5xx (both off Tempo span metrics), DLQ depth (off `helmsman_dlq_depth`), worker `up` (off the scrape) — routed to a no-op contact point (a real channel is a prod concern).
 
 ## 11. What's not in scope (v1)
 
