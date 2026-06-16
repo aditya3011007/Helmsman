@@ -1,3 +1,7 @@
 bin/
 coverage.out
 *.test
+
+# Compiled Go binaries from `go build ./cmd/<name>/` (use -o or run from cmd dir)
+/worker
+/engine
