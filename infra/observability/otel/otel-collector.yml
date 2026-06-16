@@ -1,0 +1,49 @@
+# Helmsman — OpenTelemetry Collector configuration.
+#
+# Sprint 11 / S11-05 (ADR-031). Single fan-in/fan-out hop: every service
+# (gateway/engine/worker/ai-service) exports OTLP/gRPC to this collector on
+# :4317; the collector batches and forwards TRACES to Tempo. Metrics stay on
+# the existing per-service Prometheus /metrics scrapes and logs stay on
+# Promtail→Loki (ADR-003), so this collector is traces-only for v1 — the
+# simplest topology that gives one end-to-end trace across the run boundary.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  # Bound memory on a laptop; drop spans before OOM rather than crash.
+  memory_limiter:
+    check_interval: 1s
+    limit_mib: 256
+    spike_limit_mib: 64
+  batch:
+    timeout: 2s
+    send_batch_size: 512
+
+exporters:
+  # Forward to Tempo's OTLP/gRPC receiver. TLS is off — this is an internal
+  # compose network, never exposed off-host.
+  otlp/tempo:
+    endpoint: tempo:4317
+    tls:
+      insecure: true
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/tempo]
+  telemetry:
+    logs:
+      level: info

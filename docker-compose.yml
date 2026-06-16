@@ -20,6 +20,7 @@ volumes:
   prometheus-data:
   loki-data:
   grafana-data:
+  tempo-data:
 
 services:
   # ─────────────────────── Postgres (pgvector) ───────────────────────
@@ -76,6 +77,9 @@ services:
       - "--storage.tsdb.path=/prometheus"
       - "--storage.tsdb.retention.time=7d"
       - "--web.enable-lifecycle"
+      # Sprint 11 / S11-05: accept Tempo's metrics_generator remote-write
+      # (span RED + service-graph metrics → dashboards in S11-06).
+      - "--web.enable-remote-write-receiver"
     ports:
       - "${PROMETHEUS_PORT:-9090}:9090"
     volumes:
@@ -152,6 +156,11 @@ services:
       # AES-256-GCM key for credentials at rest (ADR-030). Dev default; override
       # in prod. Must be base64 of 32 bytes.
       CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-kWdxT0dJta+Z0FWtlGDuqSotP92f7/9A1WONuTe99P4=}
+      # Sprint 11 / S11-05 (ADR-031): OpenTelemetry traces → OTel Collector.
+      OTEL_SERVICE_NAME: helmsman-gateway
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+      OTEL_EXPORTER_OTLP_PROTOCOL: grpc
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
     ports:
       # Host 4001 → container 4000 (avoids collision with a local service on 4000).
       - "${GATEWAY_PORT:-4001}:4000"
@@ -198,6 +207,49 @@ services:
       retries: 5
       start_period: 30s
 
+  # ─────────────────────── Tempo (traces) ────────────────────────────
+  # Sprint 11 / S11-05 (ADR-031): Grafana Tempo is the trace backend that
+  # realizes ADR-003's deferred Tempo note. It receives spans ONLY from the
+  # OTel Collector (OTLP); services never reach it directly. Local-disk block
+  # store — no object storage, no ClickHouse — keeps it laptop-light.
+  tempo:
+    image: grafana/tempo:2.6.1
+    container_name: helmsman-tempo
+    restart: unless-stopped
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    user: root          # write to the named volume without uid juggling (dev).
+    volumes:
+      - ./infra/observability/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    networks: [helmsman]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O - http://localhost:3200/ready | grep -q ready || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # ─────────────────────── OTel Collector (trace fan-in) ─────────────
+  # Sprint 11 / S11-05 (ADR-031): single hop — all services export OTLP/gRPC
+  # here on :4317; the collector batches and forwards traces to Tempo. Metrics
+  # stay on the existing Prometheus scrapes, logs on Promtail→Loki, so this is
+  # traces-only for v1.
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    container_name: helmsman-otel-collector
+    restart: unless-stopped
+    command: ["--config=/etc/otel/otel-collector.yml"]
+    volumes:
+      - ./infra/observability/otel/otel-collector.yml:/etc/otel/otel-collector.yml:ro
+    depends_on:
+      tempo:
+        condition: service_healthy
+    networks: [helmsman]
+    # No Docker healthcheck: the collector image is distroless (no shell/wget),
+    # so it can't self-probe. The health_check extension still serves :13133 for
+    # external probes, and the collector is a fire-and-forget export target —
+    # services that can't reach it just buffer/drop spans, they don't crash.
+
   # ─────────────────────── Engine (Go) — two modes ───────────────────
   # Sprint 7 / S07-03: the engine now ships TWO modes from the same
   # image:
@@ -228,6 +280,10 @@ services:
       ENGINE_ALLOW_PRIVATE_HTTP: ${ENGINE_ALLOW_PRIVATE_HTTP:-false}
       ENGINE_SERVE_HEALTH_ADDR: ":8091"
       ENGINE_CRON_ENABLED: ${ENGINE_CRON_ENABLED:-true}
+      # Sprint 11 / S11-05 (ADR-031): OpenTelemetry traces → OTel Collector.
+      OTEL_SERVICE_NAME: helmsman-engine
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
     depends_on:
       postgres:
         condition: service_healthy
@@ -291,6 +347,12 @@ services:
       # Sprint 11 / S11-04: same AES key as the gateway so the worker can
       # decrypt credentials referenced by action.http nodes (ADR-030).
       CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-kWdxT0dJta+Z0FWtlGDuqSotP92f7/9A1WONuTe99P4=}
+      # Sprint 11 / S11-05 (ADR-031): OpenTelemetry traces → OTel Collector.
+      # The worker EXTRACTS the W3C traceparent carried on each job so its
+      # execute span joins the engine's dispatch trace (cross-boundary).
+      OTEL_SERVICE_NAME: helmsman-worker
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
       # Consumer ID falls back to the container hostname (compose
       # generates unique hostnames per replica), so worker_id on each
       # node_runs row identifies which replica processed it.
@@ -343,6 +405,16 @@ services:
       AI_PROVIDER_SAFETY_MARGIN: ${AI_PROVIDER_SAFETY_MARGIN:-20}
       # DB 9 isolates AI counters from gateway/engine/worker on DB 0 (S08-07).
       REDIS_URL: redis://redis:6379/9
+      # Deterministic canned responses with NO provider keys (S08 testmode).
+      # Off by default; set AI_TEST_MODE=1 to exercise ai.* nodes locally (e.g.
+      # to see the worker→ai-service span in a trace, S11-05).
+      AI_TEST_MODE: ${AI_TEST_MODE:-}
+      # Sprint 11 / S11-05 (ADR-031): OpenTelemetry traces → OTel Collector.
+      # The worker injects the W3C traceparent on its ai-service HTTP calls so
+      # the ai-call span nests under the worker's node-execute span.
+      OTEL_SERVICE_NAME: helmsman-ai-service
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-http://otel-collector:4317}
+      OTEL_TRACES_ENABLED: ${OTEL_TRACES_ENABLED:-true}
     ports:
       # Host 4200 → container 4200 (no host collision; dev curl works directly).
       - "${AI_SERVICE_PORT:-4200}:4200"

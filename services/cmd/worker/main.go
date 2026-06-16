@@ -33,6 +33,7 @@ import (
 	"github.com/helmsman/helmsman/internal/queue"
 	"github.com/helmsman/helmsman/internal/runner"
 	"github.com/helmsman/helmsman/internal/store"
+	"github.com/helmsman/helmsman/internal/telemetry"
 	"github.com/helmsman/helmsman/internal/version"
 	"github.com/helmsman/helmsman/internal/worker"
 )
@@ -101,6 +102,15 @@ func main() {
 //  7. On signal: cancel context → goroutines drain → wait + close.
 func run(ctx context.Context, cfg Config, logger *slog.Logger) int {
 	logger = logger.With("consumer_id", cfg.ConsumerID, "concurrency", cfg.Concurrency)
+
+	// OpenTelemetry tracing (Sprint 11 / S11-05, ADR-031). No-op unless an
+	// OTLP endpoint is configured. The worker EXTRACTS each job's traceparent
+	// (processor.Process) so its execute spans join the dispatcher's trace.
+	shutdownTel, err := telemetry.Init(ctx, "helmsman-worker", version.Version)
+	if err != nil {
+		logger.Warn("otel init failed; continuing without tracing", "error", err.Error())
+	}
+	defer func() { _ = shutdownTel(context.Background()) }()
 
 	dbCtx, dbCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer dbCancel()

@@ -16,6 +16,7 @@ import (
 	"github.com/redis/go-redis/v9"
 
 	"github.com/helmsman/helmsman/internal/jobs"
+	"github.com/helmsman/helmsman/internal/telemetry"
 )
 
 // Stream + consumer-group names. Stable across deployments — workers,
@@ -120,6 +121,18 @@ type Producer struct {
 // NewProducer wraps an open *redis.Client.
 func NewProducer(rdb *redis.Client) *Producer { return &Producer{rdb: rdb} }
 
+// stampTraceParent injects the caller ctx's active span as a W3C `traceparent`
+// onto the job so the worker's execute span joins the trace across the Redis
+// hop (Sprint 11 / S11-05, ADR-031). Single choke point — every enqueue path
+// (initial dispatch, child fan-out, retry re-enqueue) propagates for free. A
+// no-op when tracing is off or the field is already set (e.g. a reclaim that
+// carries the original traceparent forward).
+func stampTraceParent(ctx context.Context, j *jobs.Job) {
+	if j.TraceParent == "" {
+		j.TraceParent = telemetry.TraceParentFromContext(ctx)
+	}
+}
+
 // EnqueuePendingRun RPUSHes a run id onto the RunsPendingList for the
 // engine dispatcher consumer (Sprint 7 / S07-03 cmd/engine/serve.go)
 // to BLPOP. Both webhook-triggered runs (gateway src/hooks/routes.ts)
@@ -132,6 +145,7 @@ func (p *Producer) EnqueuePendingRun(ctx context.Context, runID string) (int64, 
 // Enqueue serializes j and XADDs it to StreamJobs. Returns the
 // generated message ID.
 func (p *Producer) Enqueue(ctx context.Context, j jobs.Job) (string, error) {
+	stampTraceParent(ctx, &j)
 	raw, err := j.Marshal()
 	if err != nil {
 		return "", err
@@ -158,6 +172,7 @@ func (p *Producer) EnqueueAfter(ctx context.Context, j jobs.Job, delay time.Dura
 	if delay <= 0 {
 		return p.Enqueue(ctx, j)
 	}
+	stampTraceParent(ctx, &j)
 	raw, err := j.Marshal()
 	if err != nil {
 		return "", err

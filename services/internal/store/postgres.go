@@ -12,6 +12,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/XSAM/otelsql"
+	semconv "go.opentelemetry.io/otel/semconv/v1.26.0"
+
 	"github.com/helmsman/helmsman/internal/events"
 
 	// pgx's stdlib shim registers itself with database/sql under the "pgx" name.
@@ -41,7 +44,19 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if dsn == "" {
 		return nil, fmt.Errorf("store: empty DSN — set %s", EnvDatabaseURL)
 	}
-	db, err := sql.Open("pgx", dsn)
+	// otelsql wraps the pgx driver so each query becomes a span under the
+	// caller's context (Sprint 11 / S11-05, ADR-031). When tracing is off the
+	// global no-op tracer makes this free. Conn-lifecycle spans are omitted to
+	// keep the trace tree focused on real SQL.
+	db, err := otelsql.Open("pgx", dsn,
+		otelsql.WithAttributes(semconv.DBSystemPostgreSQL),
+		otelsql.WithSpanOptions(otelsql.SpanOptions{
+			OmitConnResetSession: true,
+			OmitConnPrepare:      true,
+			OmitConnectorConnect: true,
+			OmitRows:             true,
+		}),
+	)
 	if err != nil {
 		return nil, fmt.Errorf("store: open: %w", err)
 	}

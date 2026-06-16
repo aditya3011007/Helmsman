@@ -27,6 +27,15 @@ google-generativeai>=0.8,<1.0
 # (redis.asyncio). MIT-licensed.
 redis>=5.0,<9.0
 
+# OpenTelemetry tracing (S11-05 / ADR-031). Instruments the FastAPI server +
+# the httpx client so the ai-service span nests under the worker's node-execute
+# span (W3C traceparent on the inbound request). OTLP/gRPC → OTel Collector.
+# All Apache-2.0. Tracing is a no-op unless OTEL_EXPORTER_OTLP_ENDPOINT is set.
+opentelemetry-sdk>=1.27,<2.0
+opentelemetry-exporter-otlp-proto-grpc>=1.27,<2.0
+opentelemetry-instrumentation-fastapi>=0.48b0,<1.0
+opentelemetry-instrumentation-httpx>=0.48b0,<1.0
+
 # Local embeddings (S08-05). sentence-transformers (Apache-2.0) + the CPU torch
 # wheel (BSD-3). The Dockerfile installs torch from the CPU index FIRST so this
 # pulls the ~200MB CPU build, not the multi-GB CUDA one. all-MiniLM-L6-v2 (the

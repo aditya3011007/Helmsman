@@ -12,6 +12,8 @@ import (
 	"strings"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"github.com/helmsman/helmsman/internal/exec"
 )
 
@@ -78,7 +80,15 @@ func NewClient(baseURL string, timeout time.Duration) *Client {
 	}
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
-		http:    &http.Client{Timeout: timeout},
+		// otelhttp transport injects the W3C traceparent into each request and
+		// emits a client span, so the ai-service's FastAPI span nests under the
+		// worker's node-execute span — one trace across the worker→ai boundary
+		// (Sprint 11 / S11-05, ADR-031). No-op header injection when tracing is
+		// off (empty span context → no traceparent written).
+		http: &http.Client{
+			Timeout:   timeout,
+			Transport: otelhttp.NewTransport(http.DefaultTransport),
+		},
 	}
 }
 

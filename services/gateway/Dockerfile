@@ -56,4 +56,6 @@ EXPOSE 4000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=15s --retries=5 \
   CMD wget -q -O /dev/null http://localhost:4000/health || exit 1
 
-CMD ["node", "dist/index.js"]
+# --import loads the OTel SDK before app code so ESM auto-instrumentation can
+# hook module loads (Sprint 11 / S11-05, ADR-031).
+CMD ["node", "--import", "./dist/tracing.js", "dist/index.js"]

@@ -18,6 +18,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/helmsman/helmsman/internal/cron"
 	"github.com/helmsman/helmsman/internal/dag"
@@ -25,6 +27,8 @@ import (
 	"github.com/helmsman/helmsman/internal/queue"
 	"github.com/helmsman/helmsman/internal/runner"
 	"github.com/helmsman/helmsman/internal/store"
+	"github.com/helmsman/helmsman/internal/telemetry"
+	"github.com/helmsman/helmsman/internal/version"
 )
 
 // Sprint 7 / S07-03 — `engine serve` long-lived daemon.
@@ -96,6 +100,14 @@ func serveCmd(args []string, stdout, stderr io.Writer) int {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+
+	// OpenTelemetry tracing (Sprint 11 / S11-05, ADR-031). No-op unless an
+	// OTLP endpoint is configured, so `engine run` / tests need no collector.
+	shutdownTel, err := telemetry.Init(ctx, "helmsman-engine", version.Version)
+	if err != nil {
+		logger.Warn("otel init failed; continuing without tracing", "error", err.Error())
+	}
+	defer func() { _ = shutdownTel(context.Background()) }()
 
 	// Postgres.
 	dbCtx, dbCancel := context.WithTimeout(ctx, 5*time.Second)
@@ -297,6 +309,15 @@ func dispatchOnePending(ctx context.Context, s *store.Store, disp *runner.Dispat
 		return
 	}
 	logger = logger.With("run_id", runID.String())
+
+	// Sprint 11 / S11-05 (ADR-031): this is the root of the run's
+	// cross-service trace. The span's context flows into disp.Start →
+	// producer.Enqueue, which stamps its W3C traceparent on each entry-node
+	// job so the worker's execute spans (and their ai-service calls) all nest
+	// under this one trace.
+	ctx, span := telemetry.Tracer().Start(ctx, "dispatch run",
+		trace.WithAttributes(attribute.String("helmsman.run_id", runID.String())))
+	defer span.End()
 
 	run, err := s.LoadRun(ctx, runID)
 	if err != nil {

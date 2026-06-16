@@ -20,6 +20,9 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/helmsman/helmsman/internal/backoff"
 	"github.com/helmsman/helmsman/internal/credentials"
@@ -29,6 +32,7 @@ import (
 	"github.com/helmsman/helmsman/internal/queue"
 	"github.com/helmsman/helmsman/internal/runner"
 	"github.com/helmsman/helmsman/internal/store"
+	"github.com/helmsman/helmsman/internal/telemetry"
 )
 
 // ProcessorStore is the storage surface the Processor uses. *store.Store
@@ -163,7 +167,7 @@ func New(s ProcessorStore, r *exec.Registry, j JoinHook, retryProducer RetryProd
 // outage mid-process). Executor errors are NOT returned as Go errors —
 // they're persisted to the node_run + reflected in the JoinHook and
 // the delivery is acked normally.
-func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, error) {
+func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (status string, err error) {
 	startedAt := p.now()
 	j := d.Job
 	logger := p.logger.With(
@@ -173,6 +177,32 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 		"msg_id", d.MsgID,
 	)
 	logger.Info("processing job")
+
+	// Sprint 11 / S11-05 (ADR-031): join the dispatcher's trace across the
+	// Redis hop. ContextWithTraceParent rebases ctx onto the remote span the
+	// engine/parent stamped on the job; the execute span (and every store /
+	// ai-service call it parents) then nests under the run's trace. A node
+	// with no traceparent (tracing off, or a legacy job) simply starts a root
+	// span. Reassigning ctx makes the propagation flow to OnNodeSuccess →
+	// child fan-out automatically.
+	ctx = telemetry.ContextWithTraceParent(ctx, j.TraceParent)
+	ctx, span := telemetry.Tracer().Start(ctx, "execute "+j.NodeID,
+		trace.WithSpanKind(trace.SpanKindConsumer),
+		trace.WithAttributes(
+			attribute.String("helmsman.run_id", j.RunID.String()),
+			attribute.String("helmsman.node_id", j.NodeID),
+			attribute.Int("helmsman.attempt", j.Attempt),
+		))
+	defer func() {
+		switch {
+		case err != nil:
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		case status == store.NodeFailed:
+			span.SetStatus(codes.Error, "node failed")
+		}
+		span.End()
+	}()
 
 	// Unknown-version sentinel from queue.decodeDelivery — DLQ + ack
 	// instead of crashing. Sprint 5 keeps this minimal; S05-07 wires
@@ -235,6 +265,7 @@ func (p *Processor) Process(ctx context.Context, d *queue.Delivery) (string, err
 		logger.Error("node missing from dag; marking failed", "error", perm.Error())
 		return p.fail(ctx, dg, j, nr, perm, logger, d)
 	}
+	span.SetAttributes(attribute.String("helmsman.node_type", node.Type))
 
 	// Build Inputs from direct parents' outputs.
 	inputs, err := p.buildInputs(ctx, dg, j.RunID, node)

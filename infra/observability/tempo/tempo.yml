@@ -1,0 +1,60 @@
+# Helmsman — Grafana Tempo (single-binary) configuration.
+#
+# Sprint 11 / S11-05 (ADR-031): Tempo is the trace backend that realizes
+# ADR-003's deferred "add Tempo at Sprint 11" note. It receives spans only
+# from the OTel Collector (OTLP/gRPC) — services never talk to Tempo
+# directly — and stores them on a local filesystem block store (free, no
+# object storage / ClickHouse). Grafana queries it via a provisioned
+# datasource. Laptop-friendly: one lightweight container, local disk.
+
+stream_over_http_enabled: true
+
+server:
+  http_listen_port: 3200
+  grpc_listen_port: 9095
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:4317
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  # Flush traces to the block store quickly so a just-run trace is queryable
+  # in seconds during a demo (dev tuning — not a production setting).
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    block_retention: 48h   # dev retention; plenty for the showcase demo.
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: /var/tempo/wal
+    local:
+      path: /var/tempo/blocks
+
+# Generate service-graph + span RED metrics and remote-write them to
+# Prometheus, so dashboards (S11-06) can chart latency/throughput from spans.
+metrics_generator:
+  registry:
+    external_labels:
+      source: tempo
+      cluster: helmsman-dev
+  storage:
+    path: /var/tempo/generator/wal
+    remote_write:
+      - url: http://prometheus:9090/api/v1/write
+        send_exemplars: true
+  traces_storage:
+    path: /var/tempo/generator/traces
+
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [service-graphs, span-metrics, local-blocks]

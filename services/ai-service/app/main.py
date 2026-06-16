@@ -26,6 +26,7 @@ from app.config import provider_key_presence
 from app.deps import get_embedder, get_router
 from app.router import FailoverRouter
 from app.routers.ai import router as ai_router
+from app.tracing import setup_tracing
 
 logger = logging.getLogger("helmsman.ai.main")
 
@@ -69,6 +70,10 @@ app = FastAPI(
 )
 
 app.include_router(ai_router)
+
+# OpenTelemetry (Sprint 11 / S11-05, ADR-031). Instruments FastAPI + httpx so
+# inbound worker calls continue the run's trace. No-op without an OTLP endpoint.
+setup_tracing(app)
 
 
 @app.get("/health", tags=["meta"])

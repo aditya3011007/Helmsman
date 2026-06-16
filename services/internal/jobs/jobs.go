@@ -29,6 +29,13 @@ type Job struct {
 	RunID         uuid.UUID `json:"run_id"`
 	NodeID        string    `json:"node_id"`
 	Attempt       int       `json:"attempt"`
+	// TraceParent carries the W3C `traceparent` of the dispatcher's span so
+	// the worker's node-execute span joins the same trace (Sprint 11 / S11-05,
+	// ADR-031). OPTIONAL — empty when tracing is disabled or the dispatcher
+	// had no active span; the worker simply starts a root span in that case,
+	// so SchemaVersion stays 1 (no required-field change). The job otherwise
+	// carries no context to keep the message small.
+	TraceParent string `json:"tp,omitempty"`
 }
 
 // New returns a Job with the current SchemaVersion baked in.
