@@ -10,9 +10,11 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/helmsman/helmsman/internal/jobs"
 	"github.com/helmsman/helmsman/internal/queue"
+	"github.com/helmsman/helmsman/internal/telemetry"
 )
 
 // Tests use db=1 on the Sprint-1 Redis (mapped to host:6380) to keep
@@ -41,6 +43,67 @@ func requireRedis(t *testing.T) *redis.Client {
 		t.Fatalf("ensure group: %v", err)
 	}
 	return rdb
+}
+
+// ─── Trace propagation across the Redis hop (Sprint 11 / S11-05) ─────────────
+
+// The producer is the single site that stamps the active span's W3C
+// traceparent onto every job; the worker rejoins that trace on the far side.
+// This asserts the full enqueue→consume hop carries it end-to-end through Redis.
+func TestEnqueue_StampsTraceParent_AcrossRedis(t *testing.T) {
+	rdb := requireRedis(t)
+	ctx := context.Background()
+
+	// Wire the W3C propagator (no exporter / collector needed).
+	if _, err := telemetry.Init(ctx, "queue-test", ""); err != nil {
+		t.Fatalf("telemetry init: %v", err)
+	}
+	tid, err := trace.TraceIDFromHex("0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sid, err := trace.SpanIDFromHex("0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	spanCtx := trace.ContextWithSpanContext(ctx, trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID:    tid,
+		SpanID:     sid,
+		TraceFlags: trace.FlagsSampled,
+	}))
+
+	prod := queue.NewProducer(rdb)
+	cons, err := queue.NewConsumer(rdb, queue.ConsumerOpts{ConsumerID: "tp-1", BlockMs: 500})
+	if err != nil {
+		t.Fatalf("new consumer: %v", err)
+	}
+
+	// Enqueue WITHIN the active span — no explicit traceparent passed.
+	if _, err := prod.Enqueue(spanCtx, jobs.New(uuid.New(), "n1", 1)); err != nil {
+		t.Fatalf("enqueue: %v", err)
+	}
+
+	got, err := cons.Next(ctx)
+	if err != nil {
+		t.Fatalf("next: %v", err)
+	}
+	if got == nil {
+		t.Fatal("expected delivery, got nil")
+	}
+	if got.Job.TraceParent == "" {
+		t.Fatal("consumed job is missing the producer-stamped traceparent")
+	}
+	if want := telemetry.TraceParentFromContext(spanCtx); got.Job.TraceParent != want {
+		t.Errorf("traceparent: got %q want %q", got.Job.TraceParent, want)
+	}
+	// The far side recovers the SAME trace id — the worker would join this trace.
+	rsc := trace.SpanContextFromContext(telemetry.ContextWithTraceParent(ctx, got.Job.TraceParent))
+	if rsc.TraceID() != tid {
+		t.Errorf("recovered trace id: got %s want %s", rsc.TraceID(), tid)
+	}
+	if err := got.Ack(ctx); err != nil {
+		t.Fatalf("ack: %v", err)
+	}
 }
 
 // ─── Producer + Consumer round-trip ──────────────────────────────────────────
