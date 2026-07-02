@@ -10,7 +10,7 @@ import { z } from 'zod';
  *
  * Adding a new node type = adding a new entry here. Engine executors in
  * services/worker (Sprint 5+) register against the same `type` string.
- * This is the plugin seam the master prompt §10.5 / Sprint 11 calls out.
+ * This is the plugin seam for adding node types.
  */
 
 export type NodeCategory = 'trigger' | 'action' | 'logic' | 'ai';

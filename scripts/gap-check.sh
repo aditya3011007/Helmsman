@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Gap-detection scan (§7.4 of HELMSMAN_MASTER_PROMPT.md).
+# Gap-detection scan: fails CI if placeholder text or empty source files slip in.
 # Looks for placeholder patterns inside committed source under services/ and packages/.
 # Exits non-zero if any finding is detected so CI can gate on it.
 

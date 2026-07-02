@@ -7,7 +7,7 @@ Canonical source of truth for the Helmsman DAG schema. Used by:
 - **Future Python ai-service** (Sprint 8+) — same JSON Schema artifact via pydantic.
 - **Future frontend** (Sprint 9+) — imports the registry to render the node side panel and to client-side-validate the DAG before save.
 
-> Authoring rule: zod schemas in `src/` are the only source of truth. The JSON Schema file is **derived** at build time via `zod-to-json-schema`. Never edit `dist/dag-schema.json` by hand. See [ADR-007](../../.helm/DECISIONS.md#adr-007-dag-schema-source-of-truth--zod-with-json-schema-derived).
+> Authoring rule: zod schemas in `src/` are the only source of truth. The JSON Schema file is **derived** at build time via `zod-to-json-schema`. Never edit `dist/dag-schema.json` by hand. See ADR-007.
 
 ## Exports
 

@@ -91,3 +91,8 @@ tmp/
 # ───────── Claude Code per-user state ─────────
 .claude/
 
+
+# Local build-process notes — not published
+/.helm/
+/HELMSMAN_MASTER_PROMPT.md
+/SESSION_START.md

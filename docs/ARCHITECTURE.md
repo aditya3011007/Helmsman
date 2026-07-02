@@ -21,7 +21,7 @@ The interesting parts are all in the engine layer: topological scheduling, paral
 | `ai-service` | Python 3.11 / FastAPI | AI node execution — multi-provider failover (Groq → Gemini → OpenRouter), local embeddings |
 | Postgres + pgvector | — | Source of truth for workflows, versions, runs, node_runs, users, schedules, webhooks, credentials, embeddings |
 | Redis 7 | — | Job queue (Streams + consumer groups), live pub/sub, rate-limit counters |
-| SigNoz (OTel) | — | Logs, metrics, distributed traces |
+| Prometheus · Loki · Grafana · Tempo + OTel Collector | — | Metrics, logs, and distributed traces (OpenTelemetry) |
 
 ## 3. Data flow
 
@@ -189,7 +189,7 @@ The DAG is the canonical contract between the frontend (React Flow), the gateway
 - **Parallelism:** Nodes at the same topological level enter the queue simultaneously and are processed by whichever workers are free. The worker count is set via compose `deploy.replicas` (default 3) and scaled at runtime with `docker compose up --scale worker=N`. Verified end-to-end by Sprint 6 S06-01's `TestParallelBranches_FourWayFanOutAcrossThreeReplicas` (`services/tests/parallel_branches_test.go`): a 4-way fan-out (`a → {b,c,d,e}` where each leaf is a 200ms HTTP call) completes in ≤ 600ms wall-clock (vs ~800ms serial) and the work distributes across ≥ 2 distinct worker IDs from the 3-replica fleet.
 - **Per-worker concurrency:** Each worker process runs N consumer goroutines (`--concurrency` flag, default 4) that each pull one delivery at a time. Per-attempt context timeout configurable via `WORKER_NODE_TIMEOUT_MS` (default 60s); panicking executors are recovered to transient errors.
 - **Error taxonomy (Sprint 6 / ADR-017):** every executor failure carries one of eight stable class strings — `network` / `http_5xx` / `timeout` / `unknown` (transient) or `http_4xx` / `config` / `template` / `cancelled` (permanent). Persisted on `node_runs.error_class`. The processor's retry decision keys on `IsPermanent(err)`; the UI + future SigNoz dashboards key on the class.
-- **Retries (Sprint 6 / ADR-018):** transient executor failures re-enqueue via `Producer.EnqueueAfter` with delay `= min(maxDelay, base * 2^(attempt-1)) * jitter`, jitter `~Uniform[0.5, 1.5)`. Defaults: base 1s, maxDelay 60s. Per-node override via `config.retry` (`{maxAttempts, baseDelayMs, maxDelayMs}`); worker-global override via env (`JOB_BASE_DELAY_MS`, etc.). The future-ready jobs sit in a Redis ZSET `helmsman:jobs:delayed`; a per-worker `Scheduler` goroutine drains due entries onto the main stream via an atomic Lua script (ZREM-then-XADD makes multiple schedulers safe). Each retry inserts a new `node_runs` row at `attempt = N+1` (race-safe via the unique constraint).
+- **Retries (Sprint 6 / ADR-018):** transient executor failures re-enqueue via `Producer.EnqueueAfter` with delay `= min(maxDelay, base * 2^(attempt-1)) * jitter`, jitter `~Uniform0.5, 1.5)`. Defaults: base 1s, maxDelay 60s. Per-node override via `config.retry` (`{maxAttempts, baseDelayMs, maxDelayMs}`); worker-global override via env (`JOB_BASE_DELAY_MS`, etc.). The future-ready jobs sit in a Redis ZSET `helmsman:jobs:delayed`; a per-worker `Scheduler` goroutine drains due entries onto the main stream via an atomic Lua script (ZREM-then-XADD makes multiple schedulers safe). Each retry inserts a new `node_runs` row at `attempt = N+1` (race-safe via the unique constraint).
 - **Action.delay (Sprint 6 / ADR-019):** the `action.delay` executor yields the worker via `*exec.Reschedule{Delay}` returned through the error slot. The processor stamps the row `delayed`, re-enqueues the SAME attempt via EnqueueAfter, and acks — no attempt burned. On re-delivery the executor reads `node_runs.started_at` from `NodeView.StartedAt`; if `now - started >= delayMs` it returns success.
 - **Dead-letter:** Permanent failures + max-attempts-exhausted messages land on `helmsman:jobs:dlq` with a reason field; `engine dlq inspect` reads them.
 - **First-failure handling:** the dispatcher's `OnNodeFailure` marks every still-pending node_run as `skipped`, deletes the pending-parent hash, and finalizes `runs.status = failed` with the offending node's error captured in `runs.error`.
@@ -240,7 +240,7 @@ Sprint 11 enforces this by adding a new `action.template` node end-to-end touchi
 
 ## 9. The zero-cost constraint as an architectural force
 
-This is treated as a first-class architectural invariant ([ADR-001](../.helm/DECISIONS.md#adr-001-zero-cost-constraint-is-a-project-invariant)), not a deployment afterthought. It shapes:
+This is treated as a first-class architectural invariant ([ADR-001), not a deployment afterthought. It shapes:
 
 - **Multi-provider LLM failover** — because no single free tier is reliable, the AI service routes Groq → Gemini → OpenRouter with backoff, per-provider rate-limit tracking, and a clean structured error if all are exhausted. The workflow run does not crash on provider failure; the AI node simply fails with the provider error captured. This pattern is identical to production multi-provider resilience.
 - **Local embeddings** — `sentence-transformers` runs in-process inside the AI service. No vector DB API; pgvector handles storage.

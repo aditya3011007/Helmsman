@@ -1,8 +1,7 @@
 import { z } from 'zod';
 
 /**
- * Canonical zod schemas for the Helmsman DAG (master prompt §10.6,
- * ARCHITECTURE.md §6).
+ * Canonical zod schemas for the Helmsman DAG (see ARCHITECTURE.md §6).
  *
  * Per-node `config` is validated against the registry's per-type zod schema
  * *separately* by `validateDag()` — at the schema level here, `config` is

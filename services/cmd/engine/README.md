@@ -204,8 +204,8 @@ the same `Executor.Execute` calls behind the consumer-group loop.
 
 ## ADRs that shape this package
 
-- [ADR-007](../../.helm/DECISIONS.md#adr-007) — zod-source-of-truth for the DAG schema
-- [ADR-009](../../.helm/DECISIONS.md#adr-009) — JSON Schema library: `santhosh-tekuri/jsonschema/v6`
-- [ADR-010](../../.helm/DECISIONS.md#adr-010) — Executor interface + plugin registry
-- [ADR-011](../../.helm/DECISIONS.md#adr-011) — Hand-rolled Go template engine mirroring the TS source
-- [ADR-012](../../.helm/DECISIONS.md#adr-012) — `database/sql` + `pgx/v5/stdlib`, no ORM
+- ADR-007 — zod-source-of-truth for the DAG schema
+- ADR-009 — JSON Schema library: `santhosh-tekuri/jsonschema/v6`
+- ADR-010 — Executor interface + plugin registry
+- ADR-011 — Hand-rolled Go template engine mirroring the TS source
+- ADR-012 — `database/sql` + `pgx/v5/stdlib`, no ORM

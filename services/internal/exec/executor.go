@@ -2,8 +2,8 @@
 // consumes, plus the registry that maps DAG node-type strings to
 // concrete executors. New node types (Sprints 8 / 11) are added by
 // implementing Executor and registering against a fresh string id —
-// no engine-core code changes required. This is the plugin seam the
-// master prompt §10.5 / ADR-010 calls out.
+// no engine-core code changes required. This is the plugin seam
+// ADR-010 calls out.
 //
 // This package is the runtime (Go) half of the node-plugin contract
 // formalized in ADR-029. The declarative half lives in

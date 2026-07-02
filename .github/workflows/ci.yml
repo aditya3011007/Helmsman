@@ -21,22 +21,10 @@ permissions:
 jobs:
   # ───────── Repo-wide checks (always run) ─────────
   meta:
-    name: meta (gap-check + memory files)
+    name: meta (gap-check)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify .helm memory files exist and are non-empty
-        run: |
-          set -euo pipefail
-          required=(PROGRESS SPRINT_LOG HANDOFF DECISIONS BUGS QUESTIONS RETROSPECTIVE GAP_REPORT CHANGELOG RUNBOOK)
-          for f in "${required[@]}"; do
-            path=".helm/${f}.md"
-            if [ ! -s "$path" ]; then
-              echo "::error file=$path::missing or empty memory file"
-              exit 1
-            fi
-          done
-          echo "✓ all .helm memory files present and non-empty"
       - name: Gap-check (no placeholders / empty source files)
         run: bash scripts/gap-check.sh
 

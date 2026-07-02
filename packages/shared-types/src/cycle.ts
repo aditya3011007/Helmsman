@@ -67,7 +67,7 @@ export function detectCycle(dag: Dag): CycleResult {
 }
 
 /**
- * Topological sort, level-grouped (master prompt §10.5 / Sprint 4 prerequisite).
+ * Topological sort, level-grouped.
  * Returns levels where every node in level `i` has all its parents in levels
  * `< i`, suitable for parallel-branch dispatch.
  *
